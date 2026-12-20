@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { ChatMessage, Transaction } from '../../types/finance';
 import { Bot, User, CheckCircle2, Check, Trash2 } from 'lucide-react';
 import { useFinance } from '../../context/FinanceContext';
-import { formatGlobalDate } from '../../utils/dateUtils';
+import { formatGlobalDate, parseSafeAmount } from '../../utils/dateUtils';
 
 interface Props {
   message: ChatMessage;
@@ -22,12 +22,14 @@ const InlineTransactionEditor: React.FC<{ item: Transaction; onConfirmed?: () =>
   if (isDiscarded || isConfirmed) return null;
 
   const handleConfirm = () => {
+    const parsedAmt = parseSafeAmount(amount);
+    if (parsedAmt <= 0) return;
     setIsConfirmed(true);
-    const cleanTitle = title.trim() || (type === 'income' ? 'Income' : type === 'lent' ? 'Lent Money' : type === 'borrowed' ? 'Borrowed Money' : 'Expense');
+    const cleanTitle = title.trim() || (type === 'income' ? 'Revenue' : type === 'lent' ? 'Lent Money' : type === 'borrowed' ? 'Borrowed Money' : 'Expense');
     updateTransaction(item.id, {
       title: cleanTitle,
       shortDisplayTitle: cleanTitle,
-      amount: Number(amount) || 0,
+      amount: parsedAmt,
       type,
       notes: notes.trim() || undefined,
       isPending: false // Confirmed and added to Passbook!
@@ -79,9 +81,11 @@ const InlineTransactionEditor: React.FC<{ item: Transaction; onConfirmed?: () =>
           <div>
             <label className="text-[9px] font-semibold text-gray-500 uppercase tracking-wider block mb-0.5">Amount (₹)</label>
             <input
-              type="number"
+              type="text"
+              inputMode="decimal"
               value={amount}
               onChange={e => setAmount(e.target.value)}
+              placeholder="e.g. 13,000"
               className="w-full bg-slate-50 border border-gray-200 text-xs font-bold text-emerald-700 rounded-lg p-2 outline-none focus:border-emerald-600 transition-all text-center"
             />
           </div>
@@ -144,22 +148,28 @@ const MultiInlineTransactionEditor: React.FC<{ items: Transaction[]; onConfirmed
   };
 
   const handleDeleteRow = (id: string) => {
+    deleteTransaction(id);
     setDrafts(prev => prev.filter(item => item.id !== id));
   };
 
   const handleConfirmAll = () => {
+    const ready = drafts
+      .map(item => {
+        const cleanTitle =
+          item.title.trim() ||
+          (item.type === 'income' ? 'Revenue' : item.type === 'lent' ? 'Lent Money' : item.type === 'borrowed' ? 'Borrowed Money' : 'Expense');
+        return {
+          ...item,
+          title: cleanTitle,
+          shortDisplayTitle: cleanTitle,
+          amount: parseSafeAmount(item.amount),
+          notes: item.notes?.trim() || undefined,
+          isPending: false
+        };
+      })
+      .filter(item => item.amount > 0);
+    if (!ready.length) return;
     setIsConfirmed(true);
-    const ready = drafts.map(item => {
-      const cleanTitle = item.title.trim() || 'Expense';
-      return {
-        ...item,
-        title: cleanTitle,
-        shortDisplayTitle: cleanTitle,
-        amount: Number(item.amount) || 0,
-        notes: item.notes?.trim() || undefined,
-        isPending: false
-      };
-    });
     confirmPendingItemsBatch(ready);
     onConfirmed?.();
   };
@@ -213,11 +223,12 @@ const MultiInlineTransactionEditor: React.FC<{ items: Transaction[]; onConfirmed
                 <option value="borrowed">Borrowed from {partnerName} 🤝 (100%)</option>
               </select>
 
-              {/* Amount Input Box (Centered Text) */}
-              <div className="flex items-center justify-center gap-0.5 bg-white border border-gray-200 rounded-lg px-1.5 py-0.5 flex-1 min-w-0 max-w-[90px]">
+              {/* Amount Input Box (Centered Text, supports comma amounts like 13,000) */}
+              <div className="flex items-center justify-center gap-0.5 bg-white border border-gray-200 rounded-lg px-1.5 py-0.5 flex-1 min-w-0 max-w-[95px]">
                 <span className="text-xs font-bold text-gray-400 flex-shrink-0">₹</span>
                 <input
-                  type="number"
+                  type="text"
+                  inputMode="decimal"
                   value={row.amount}
                   onChange={e => handleUpdate(row.id, 'amount', e.target.value)}
                   placeholder="0"

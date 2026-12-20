@@ -3,6 +3,7 @@ import { Transaction, Category, PaymentMethod, TransactionType, CATEGORIES_LIST 
 import { useFinance } from '../../context/FinanceContext';
 import { X, Save, Trash2, Calendar, Tag, CreditCard, User, FileText, Check, Lock } from 'lucide-react';
 import { UserAvatarBadge } from './UserAvatarBadge';
+import { getLocalISODate, parseSafeAmount } from '../../utils/dateUtils';
 
 interface Props {
   transaction: Transaction;
@@ -14,7 +15,8 @@ const PAYMENT_METHOD_OPTIONS: PaymentMethod[] = [
   'Cash',
   'Bank Transfer',
   'Credit Card',
-  'Debit Card'
+  'Debit Card',
+  'Wallet'
 ];
 
 export const TransactionEditModal: React.FC<Props> = ({ transaction, onClose }) => {
@@ -34,7 +36,7 @@ export const TransactionEditModal: React.FC<Props> = ({ transaction, onClose }) 
   const [type, setType] = useState<TransactionType>(transaction.type || 'expense');
   const [category, setCategory] = useState<Category>(transaction.category || 'Others');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>(transaction.paymentMethod || 'UPI');
-  const [date, setDate] = useState(transaction.date || new Date().toISOString().split('T')[0]);
+  const [date, setDate] = useState(transaction.date || getLocalISODate());
   const [person, setPerson] = useState(transaction.person || '');
   const [notes, setNotes] = useState(transaction.notes || '');
 
@@ -44,7 +46,8 @@ export const TransactionEditModal: React.FC<Props> = ({ transaction, onClose }) 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
     if (!isCreator) return;
-    const numAmt = parseFloat(amount) || 0;
+    const numAmt = parseSafeAmount(amount);
+    if (numAmt <= 0) return;
 
     updateTransaction(transaction.id, {
       title: title.trim() || category,
@@ -54,7 +57,7 @@ export const TransactionEditModal: React.FC<Props> = ({ transaction, onClose }) 
       paymentMethod,
       date,
       person: person.trim() || undefined,
-      notes: notes.trim() || title.trim(),
+      notes: notes.trim() || undefined,
       isPending: false
     });
 
@@ -162,11 +165,11 @@ export const TransactionEditModal: React.FC<Props> = ({ transaction, onClose }) 
                 </button>
               </div>
             ) : (
-              <div className="flex bg-gray-200/70 p-1 rounded-xl gap-1">
+              <div className="grid grid-cols-2 gap-1.5 bg-gray-200/70 p-1.5 rounded-xl">
                 <button
                   type="button"
                   onClick={() => setType('expense')}
-                  className={`flex-1 py-1.5 text-xs font-bold rounded-lg transition-all ${
+                  className={`py-1.5 text-xs font-bold rounded-lg transition-all ${
                     type === 'expense' ? 'bg-[#D93025] text-white shadow-2xs' : 'text-gray-600 hover:text-gray-900'
                   }`}
                 >
@@ -175,7 +178,7 @@ export const TransactionEditModal: React.FC<Props> = ({ transaction, onClose }) 
                 <button
                   type="button"
                   onClick={() => setType('income')}
-                  className={`flex-1 py-1.5 text-xs font-bold rounded-lg transition-all ${
+                  className={`py-1.5 text-xs font-bold rounded-lg transition-all ${
                     type === 'income' ? 'bg-green-700 text-white shadow-2xs' : 'text-gray-600 hover:text-gray-900'
                   }`}
                 >
@@ -184,11 +187,20 @@ export const TransactionEditModal: React.FC<Props> = ({ transaction, onClose }) 
                 <button
                   type="button"
                   onClick={() => setType('lent')}
-                  className={`flex-1 py-1.5 text-xs font-bold rounded-lg transition-all ${
+                  className={`py-1.5 text-xs font-bold rounded-lg transition-all ${
                     type === 'lent' ? 'bg-amber-700 text-white shadow-2xs' : 'text-gray-600 hover:text-gray-900'
                   }`}
                 >
                   Lent Out
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setType('borrowed')}
+                  className={`py-1.5 text-xs font-bold rounded-lg transition-all ${
+                    type === 'borrowed' ? 'bg-purple-700 text-white shadow-2xs' : 'text-gray-600 hover:text-gray-900'
+                  }`}
+                >
+                  Borrowed
                 </button>
               </div>
             )}
@@ -207,18 +219,18 @@ export const TransactionEditModal: React.FC<Props> = ({ transaction, onClose }) 
             />
           </div>
 
-          {/* Amount (₹) Input */}
+          {/* Amount (₹) Input (accepts comma-formatted amounts like 13,000) */}
           <div className="space-y-1">
             <label className="text-[10px] font-bold text-gray-500 uppercase tracking-wider block">Amount (₹)</label>
             <div className="relative">
               <span className="absolute left-3 top-2.5 text-xs font-bold text-gray-400">₹</span>
               <input
-                type="number"
-                step="any"
+                type="text"
+                inputMode="decimal"
                 required
                 value={amount}
                 onChange={e => setAmount(e.target.value)}
-                placeholder="0.00"
+                placeholder="e.g. 13,000"
                 className="w-full bg-white border border-gray-200 text-sm font-extrabold text-[#0D2E14] rounded-xl py-2 pl-7 pr-3 outline-none focus:border-[#0D2E14] shadow-2xs transition-all"
               />
             </div>

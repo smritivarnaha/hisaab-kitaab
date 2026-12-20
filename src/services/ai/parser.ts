@@ -1,4 +1,6 @@
 import { Transaction, TransactionType, Category, PaymentMethod, AIClarificationQuestion, AIMemoryMap } from '../../types/finance';
+import { getLocalISODate } from '../../utils/dateUtils';
+import { normalizeSpokenWordsAndNumbers } from '../voice/speechRecognition';
 
 const DEFAULT_MEMORY: AIMemoryMap = {
   merchants: {
@@ -33,24 +35,51 @@ const DEFAULT_MEMORY: AIMemoryMap = {
 };
 
 function formatDate(date: Date): string {
-  return date.toISOString().split('T')[0];
+  return getLocalISODate(date);
+}
+
+/**
+ * Strips digit-grouping commas inside Indian & Western formatted numbers
+ * (e.g. "13,000" -> "13000", "1,50,000" -> "150000", "1,250,000.50" -> "1250000.50")
+ * while preserving list-separator commas between distinct items (e.g. "Petrol 200, Chai 50").
+ */
+export function stripNumericGroupingCommas(input: string): string {
+  if (!input) return '';
+  const devanagariDigits = '०१२३४५६७८९';
+  let s = input.replace(/[०-९]/g, ch => String(devanagariDigits.indexOf(ch)));
+  // Match valid Indian (1,50,000) or Western (13,000 / 1,250,000) comma-grouped numbers, including after ₹ / Rs.
+  s = s.replace(/\b\d{1,3}(?:(?:,\d{2})+,\d{3}|(?:,\d{3})+)(?:\.\d+)?\b/g, match => match.replace(/,/g, ''));
+  // Also handle optional spaces right after comma ONLY when clearly part of currency e.g. "₹13,000" where ₹ precedes \d
+  s = s.replace(/(₹|rs\.?\s*|inr\s*)\d{1,3}(?:(?:,\d{2})+,\d{3}|(?:,\d{3})+)(?:\.\d+)?/gi, match =>
+    match.replace(/(\d),(\d)/g, '$1$2')
+  );
+  return s;
 }
 
 export function parseBankSMS(smsText: string): Transaction | null {
   const text = smsText.trim();
-  const isDebit = /debited|spent|paid|withdrawn|deducted/i.test(text);
+  // Only treat as Bank SMS when genuine bank SMS tokens exist (prevents hijacking normal chat like "Received Rs. 13,000 from Dr Prince")
+  const hasBankSmsMarker =
+    /\b(a\/c|acct|account|avl\.?\s*bal|available\s*bal|vpa|utr|ref\.?\s*no|imps|neft|rtgs|debited|credited\s+to|ending\s+with)\b|xx\d{2,4}/i.test(
+      text
+    );
+  if (!hasBankSmsMarker) return null;
+
+  const isDebit = /debited|spent|paid|withdrawn|deducted|sent/i.test(text);
   const isCredit = /credited|received|deposited|added/i.test(text);
 
   if (!isDebit && !isCredit) return null;
 
-  const amountMatch = text.match(/(?:rs\.?|inr|₹)\s*([\d,]+(?:\.\d{1,2})?)/i) || text.match(/([\d,]+(?:\.\d{1,2})?)\s*(?:rs\.?|rupees)/i);
+  const amountMatch =
+    text.match(/(?:rs\.?|inr|₹)\s*([\d,]+(?:\.\d{1,2})?)/i) ||
+    text.match(/([\d,]+(?:\.\d{1,2})?)\s*(?:rs\.?|rupees|inr)/i);
   if (!amountMatch) return null;
 
   const rawAmount = amountMatch[1].replace(/,/g, '');
   const amount = parseFloat(rawAmount);
   if (isNaN(amount) || amount <= 0) return null;
 
-  const merchantMatch = text.match(/(?:to|at|vpa|info|for)\s+([A-Za-z0-9\s._-]+?)(?:\.|\s+bal|\s+on|\s+ref|\s+a\/c|$)/i);
+  const merchantMatch = text.match(/(?:to|from|at|vpa|info|for|by)\s+([A-Za-z0-9\s._@-]+?)(?:\.|\s+bal|\s+avl|\s+on|\s+ref|\s+utr|\s+a\/c|$)/i);
   const merchant = merchantMatch ? merchantMatch[1].trim() : undefined;
 
   let method: PaymentMethod = 'UPI';
@@ -86,17 +115,43 @@ export function parseBankSMS(smsText: string): Transaction | null {
 }
 
 function parseAmount(text: string): { amount: number | null; matchText: string | null } {
-  const cleaned = text.replace(/,/g, '');
-  const kMatch = cleaned.match(/(?:₹|rs\.?|inr)?\s*(\d+(?:\.\d+)?)\s*k\b/i);
-  if (kMatch) {
-    return { amount: parseFloat(kMatch[1]) * 1000, matchText: kMatch[0] };
+  const cleaned = normalizeSpokenWordsAndNumbers(stripNumericGroupingCommas(text)).replace(/(\d),(\d)/g, '$1$2');
+
+  // 1. Multipliers: cr / crore, lakh / lac, k / thousand / hazaar, sau / hundred
+  const multMatch = cleaned.match(
+    /(?:₹|rs\.?|inr)?\s*(\d+(?:\.\d+)?)\s*(cr|crore|crores|lakh|lac|lakhs|lacs|k|thousand|hazaar|hazar)\b/i
+  );
+  if (multMatch) {
+    const base = parseFloat(multMatch[1]);
+    const unit = multMatch[2].toLowerCase();
+    const mult = unit.startsWith('cr') ? 10000000 : unit.startsWith('la') ? 100000 : 1000;
+    const val = Math.round(base * mult * 100) / 100;
+    if (!isNaN(val) && val > 0) {
+      return { amount: val, matchText: multMatch[0] };
+    }
   }
 
-  const match = cleaned.match(/(?:₹|rs\.?|inr)?\s*(\d+(?:\.\d{1,2})?)\s*(?:rs\.?|rupees?|rupaye|inr|\/-)?/i);
-  if (match && match[1]) {
-    const val = parseFloat(match[1]);
+  // 2. Currency-tagged numbers first (e.g. "₹13000", "Rs. 13000", "13000 rs", "13000/-") so "2 months ₹13000" picks 13000!
+  const currencyTagged =
+    cleaned.match(/(?:₹|rs\.?|inr)\s*(\d+(?:\.\d{1,2})?)/i) ||
+    cleaned.match(/(\d+(?:\.\d{1,2})?)\s*(?:rs\.?|rupees?|rupaye|inr|\/-)\b/i);
+  if (currencyTagged && currencyTagged[1]) {
+    const val = parseFloat(currencyTagged[1]);
     if (!isNaN(val) && val > 0) {
-      return { amount: val, matchText: match[0] };
+      return { amount: val, matchText: currencyTagged[0] };
+    }
+  }
+
+  // 3. Plain numeric amount (if multiple numbers exist in one phrase like "Phase 2 Dr Prince 13000", pick the last/amount token > 0)
+  const allNums = Array.from(cleaned.matchAll(/\b(\d+(?:\.\d{1,2})?)\b/g));
+  if (allNums.length > 0) {
+    // Prefer the largest or trailing financial figure when an earlier small integer is part of a label (e.g. "Phase 2 13000")
+    const chosen = allNums.length > 1 && parseFloat(allNums[allNums.length - 1][1]) > 0
+      ? allNums[allNums.length - 1]
+      : allNums[0];
+    const val = parseFloat(chosen[1]);
+    if (!isNaN(val) && val > 0) {
+      return { amount: val, matchText: chosen[0] };
     }
   }
 
@@ -252,12 +307,26 @@ function parseTransactionTypeAndEntity(text: string): {
     return { type: 'lent', person, extractedReason: person ? `Lent to ${person}` : undefined, confidenceBoost: 30 };
   }
 
-  // 3. Check Income
-  if (/\b(income|earned|profit|sale|returned|wapas|wapis|credited|received|aa gaye|aa gayi|aaye|mila|mile|got back|got from|refund|salary|stipend)\b/i.test(lower)) {
-    const personMatch = text.match(/([A-Za-z]+)\s+(?:returned|wapas|gave)/i) || text.match(/(?:from|se)\s+([A-Za-z]+)/i);
-    const rawName = (personMatch && !/^(rs|rupees|cash|upi|bank)$/i.test(personMatch[1])) ? personMatch[1] : extractName(text);
+  // 3. Check Income / Revenue / Client Retainers
+  if (
+    /\b(income|revenue|retainer|turnover|collection|payout|dividend|commission|bonus|freelance|earned|profit|sale|sales|returned|wapas|wapis|credited|received|aa gaye|aa gayi|aaye|aaya|mila|mile|mili|got back|got from|payment from|payment received|client payment|fee received|refund|salary|stipend|kamai|amdani)\b/i.test(
+      lower
+    )
+  ) {
+    const personMatch =
+      text.match(/([A-Za-z]+)\s+(?:returned|wapas|gave)/i) ||
+      text.match(/(?:from|se|by)\s+([A-Za-z]+)/i);
+    const rawName =
+      personMatch && !/^(rs|rupees|cash|upi|bank|client|revenue|income)$/i.test(personMatch[1])
+        ? personMatch[1]
+        : extractName(text);
     const person = rawName ? rawName.charAt(0).toUpperCase() + rawName.slice(1).toLowerCase() : undefined;
-    return { type: 'income', person, extractedReason: person ? `Received from ${person}` : undefined, confidenceBoost: 30 };
+    return {
+      type: 'income',
+      person,
+      extractedReason: person ? `Received from ${person}` : undefined,
+      confidenceBoost: 30
+    };
   }
 
   const reasonMatch = text.match(/(?:for|on|in|mein|par|pe)\s+([A-Za-z0-9\s._-]+?)(?:\s+today|\s+kal|\s+parso|\s+rs|\s+rupees|\s+\d+|$)/i);
@@ -282,7 +351,7 @@ export function parseSingleInput(input: string, memory: AIMemoryMap = DEFAULT_ME
   const smsResult = parseBankSMS(input);
   if (smsResult) return smsResult;
 
-  const cleaned = normalizeInputText(input.trim());
+  const cleaned = normalizeInputText(normalizeSpokenWordsAndNumbers(stripNumericGroupingCommas(input.trim())));
   const { amount } = parseAmount(cleaned);
   const { date, relativeText } = parseDate(cleaned);
   const { category, confidenceBoost: catBoost } = parseCategory(cleaned, memory);
@@ -299,18 +368,42 @@ export function parseSingleInput(input: string, memory: AIMemoryMap = DEFAULT_ME
   let notes: string | undefined = undefined;
   let isPending = false;
 
-  // Strip amounts, currencies, action verbs, dates, and payment methods to isolate the pure item/entity title
+  // Strip amounts, currencies, multipliers, action verbs, dates, and payment methods to isolate the pure item/entity title
   let strippedTitle = cleaned
-    .replace(/(?:₹|rs\.?|inr)\s*\d+(?:,\d+)*(?:\.\d+)?\s*(?:k|rs\.?|rupees?|rupaye|inr|\/-)?/gi, ' ')
-    .replace(/\b\d+(?:,\d+)*(?:\.\d+)?\s*(?:k|rs\.?|rupees?|rupaye|inr|\/-)?\b/gi, ' ')
+    .replace(
+      /(?:₹|rs\.?|inr)\s*\d+(?:,\d+)*(?:\.\d+)?\s*(?:cr|crore|crores|lakh|lac|lakhs|lacs|k|thousand|hazaar|hazar|sau|hundred|rs\.?|rupees?|rupaye|inr|\/-)?/gi,
+      ' '
+    )
+    .replace(
+      /\b\d+(?:,\d+)*(?:\.\d+)?\s*(?:cr|crore|crores|lakh|lac|lakhs|lacs|k|thousand|hazaar|hazar|sau|hundred|rs\.?|rupees?|rupaye|inr|\/-)?\b/gi,
+      ' '
+    )
     .replace(/^(?:hi|hello|hey|so|i|we)\s+(?:how are you|hope you are well)?\s*(?:so|then)?\s*/i, ' ')
     .replace(/\b(?:i|we|have|had|has|just|also)\b/gi, ' ')
-    .replace(/\b(?:spent on|spent for|spent|spend|paid for|paid to|paid|bought|lent out|lent to|lent|loaned|borrowed from|borrowed|borrow|taken from|took from|took|received from|received|got from|got back|got|earned|credited|in the name of|in name of|named)\b/gi, ' ')
-    .replace(/\b(?:via upi|by upi|by cash|in cash|upi|gpay|phonepe|paytm|cash|nagad|today|yesterday|day before yesterday|aaj|kal|parso|rupees|rupee|rupaye|rs|inr)\b/gi, ' ')
+    .replace(
+      /\b(?:spent on|spent for|spent|spend|paid for|paid to|paid|bought|lent out|lent to|lent|loaned|borrowed from|borrowed|borrow|taken from|took from|took|received from|received|revenue from|income from|payment from|got from|got back|got|earned|credited|in the name of|in name of|named)\b/gi,
+      ' '
+    )
+    .replace(
+      /\b(?:via upi|by upi|by cash|in cash|upi|gpay|phonepe|paytm|cash|nagad|today|yesterday|day before yesterday|aaj|kal|parso|rupees|rupee|rupaye|rs|inr|lakh|lac|lakhs|crore|crores|hazaar|hazar|thousand)\b/gi,
+      ' '
+    )
+    .replace(/^[:\-–—,\s]+|[:\-–—,\s]+$/g, '')
+    .trim()
     .replace(/^(?:on|for|in|to|from|at|of|with|by|mein|par|pe|ko|se|ka|ki|ke)\b\s*/gi, '')
-    .replace(/\s+\b(?:on|for|in|to|from|at|of|with|by|mein|par|pe|ko|se|ka|ki|ke|diye|diya|liye|liya|aaye|mila|mile)$/gi, '')
+    .replace(/\s+\b(?:on|for|in|to|from|at|of|with|by|mein|par|pe|ko|se|ka|ki|ke|diye|diya|liye|liya|aaye|aaya|mila|mile|mili)$/gi, '')
     .replace(/\s+/g, ' ')
     .trim();
+
+  // If title mentions "revenue"/"income" alongside a client/project name (e.g. "Dr Prince revenue" or "Revenue: Client A"), strip redundant generic label
+  if (strippedTitle && /\s/.test(strippedTitle)) {
+    const withoutGenericIncomeWord = strippedTitle
+      .replace(/^(?:revenue|income|retainer)[:\-–—\s]+|\s+(?:revenue|income)$/gi, '')
+      .trim();
+    if (withoutGenericIncomeWord.length >= 2) {
+      strippedTitle = withoutGenericIncomeWord;
+    }
+  }
 
   let rawTitleCandidate = strippedTitle || extractedReason || merchant || person;
   let title = 'Reason Missing';
@@ -372,44 +465,103 @@ export function parseSingleInput(input: string, memory: AIMemoryMap = DEFAULT_ME
   };
 }
 
+function fragmentHasAmount(fragment: string): boolean {
+  const { amount } = parseAmount(fragment);
+  return amount !== null && amount > 0;
+}
+
+function isPureAmountFragment(fragment: string): boolean {
+  if (!fragmentHasAmount(fragment)) return false;
+  const withoutAmt = fragment
+    .replace(
+      /(?:₹|rs\.?|inr)?\s*\d+(?:\.\d+)?\s*(?:cr|crore|crores|lakh|lac|lakhs|lacs|k|thousand|hazaar|hazar|sau|hundred|rs\.?|rupees?|rupaye|inr|\/-)?/gi,
+      ' '
+    )
+    .replace(/[^A-Za-z]/g, '')
+    .trim();
+  return withoutAmt.length === 0;
+}
+
 export function parseMultiInput(text: string, memory: AIMemoryMap = DEFAULT_MEMORY): Transaction[] {
   if (!text || !text.trim()) return [];
 
-  const lowerText = text.toLowerCase().trim();
+  // 1. Strip digit-grouping commas FIRST ("13,000" -> "13000", "1,50,000" -> "150000") & convert spoken Hinglish number words
+  const preNormalized = normalizeSpokenWordsAndNumbers(stripNumericGroupingCommas(text.trim()));
+  const lowerText = preNormalized.toLowerCase().trim();
   let inheritType: TransactionType | null = null;
-  
+
   if (/^(?:lent out|lent to|lent|loaned|gave to)\b/i.test(lowerText)) {
     inheritType = 'lent';
   } else if (/^(?:borrowed from|taken from|took from|borrowed)\b/i.test(lowerText)) {
     inheritType = 'borrowed';
-  } else if (/^(?:received from|got from|income from|credited)\b/i.test(lowerText)) {
+  } else if (/^(?:received from|received|got from|income from|income|revenue from|revenue|retainer|credited)\b[:\-\s]/i.test(lowerText)) {
     inheritType = 'income';
   } else if (/^(?:spent on|paid for|bought|spent)\b/i.test(lowerText)) {
     inheritType = 'expense';
   }
 
-  // Split by newlines, commas, 'and', 'fir', 'then'
-  let parts = text.split(/\n+|,|\b(?:and|fir|then|and then|after that|\.)\b/i).map(l => l.trim()).filter(Boolean);
+  // 2. Split by newlines, semicolons, remaining list commas, 'and', 'aur', 'fir', 'then' (NEVER split on '.' which breaks decimals & "Rs." / "Dr.")
+  const rawParts = preNormalized
+    .split(/\n+|;|,|\b(?:and\s+then|after\s+that|and|aur|fir|phir|then)\b/i)
+    .map(l => l.trim())
+    .filter(Boolean);
 
-  // If still a single combined line, extract distinct quantity-name or name-quantity pairs e.g. "30 banana 50 aloo 30 kismis 50 for adrak 80 apple"
+  // 3. Re-join clause commas where a user wrote "Dr Prince, 13000" or "Revenue, 25000" or "13000, Dr Prince"
+  let parts: string[] = [];
+  for (let i = 0; i < rawParts.length; i++) {
+    const curr = rawParts[i];
+    const currHasAmt = fragmentHasAmount(curr);
+
+    if (!currHasAmt && i + 1 < rawParts.length) {
+      // Prefix label without amount ("Dr Prince" + "13000" -> "Dr Prince 13000")
+      rawParts[i + 1] = `${curr} ${rawParts[i + 1]}`.trim();
+      continue;
+    }
+
+    if (isPureAmountFragment(curr) && i + 1 < rawParts.length && !fragmentHasAmount(rawParts[i + 1])) {
+      // Amount followed by trailing label ("13000" + "Dr Prince revenue" -> "13000 Dr Prince revenue")
+      rawParts[i + 1] = `${curr} ${rawParts[i + 1]}`.trim();
+      continue;
+    }
+
+    if (!currHasAmt && parts.length > 0 && isPureAmountFragment(parts[parts.length - 1])) {
+      parts[parts.length - 1] = `${parts[parts.length - 1]} ${curr}`.trim();
+      continue;
+    }
+
+    parts.push(curr);
+  }
+
+  // 4. If still a single combined line with multiple unseparated item-amount pairs (e.g. "30 banana 50 aloo 80 apple")
   if (parts.length === 1) {
-    const multiMatches = text.match(/(?:(?:\d+(?:\.\d+)?\s*(?:rs|rupees|k)?\s*(?:for\s+)?[\w\s]+)|(?:[\w\s]+\s*\d+(?:\.\d+)?\s*(?:rs|rupees|k)?))/gi);
-    if (multiMatches && multiMatches.length > 1) {
-      parts = multiMatches.map(p => p.trim()).filter(Boolean);
+    const singleLine = parts[0];
+    const amountTokens = singleLine.match(/\b\d+(?:\.\d+)?\s*(?:cr|crore|lakh|lac|k|thousand|hazaar|rs\.?|rupees?|rupaye|inr)?\b/gi) || [];
+    if (amountTokens.length > 1) {
+      const multiMatches = singleLine.match(
+        /(?:(?:(?:₹|rs\.?|inr)?\s*\d+(?:\.\d+)?\s*(?:cr|crore|lakh|lac|k|thousand|hazaar|rs\.?|rupees?|rupaye|inr)?\s+(?:for\s+|on\s+)?[A-Za-z][A-Za-z.\s-]*)|(?:[A-Za-z][A-Za-z.\s-]*?\s+(?:₹|rs\.?|inr)?\s*\d+(?:\.\d+)?\s*(?:cr|crore|lakh|lac|k|thousand|hazaar|rs\.?|rupees?|rupaye|inr)?))/gi
+      );
+      if (multiMatches && multiMatches.length > 1) {
+        parts = multiMatches.map(p => p.trim()).filter(Boolean);
+      }
     }
   }
 
   const results: Transaction[] = [];
+  const hasExplicitOwnType = (segment: string) =>
+    /\b(borrowed|borrow|udhaar liya|udhar liya|taken from|took from|lent out|lent to|lent|loaned|udhaar diya|udhar diya|gave to|given to|income|revenue|retainer|turnover|collection|payout|earned|profit|sale|sales|credited|received|aaye|aaya|mila|mile|refund|salary|stipend|spent|paid|bought)\b/i.test(
+      segment
+    );
+
   for (const part of parts) {
     if (!part) continue;
-
-    // Strip prefix action words from each part to get pure item name and amount
-    let cleanPart = part.replace(/^(?:lent out|lent to|lent|loaned|gave to|borrowed from|taken from|took from|borrowed|received from|got from|income from|spent on|paid for|bought|spent)\s*/i, '').trim();
-    if (!cleanPart) continue;
-
-    const tx = parseSingleInput(cleanPart, memory);
-    if (inheritType) {
+    const tx = parseSingleInput(part, memory);
+    if (inheritType && !hasExplicitOwnType(part)) {
       tx.type = inheritType;
+      if (tx.title === 'Reason Missing' && inheritType === 'income') {
+        tx.title = 'Revenue';
+        tx.shortDisplayTitle = 'Revenue';
+        tx.isPending = false;
+      }
     }
     if (tx.amount > 0) {
       results.push(tx);

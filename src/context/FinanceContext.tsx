@@ -15,7 +15,8 @@ import { getAIMemory, learnMerchantCategory, learnPaymentPreference, saveUserFac
 import { speakText } from '../services/voice/speechRecognition';
 import { processWithGeminiAgent } from '../services/ai/gemini';
 import { processWithOpenAIAgent } from '../services/ai/openai';
-import { getStartOfTodayTimestamp } from '../utils/dateUtils';
+import { getStartOfTodayTimestamp, getLocalISODate, parseSafeAmount } from '../utils/dateUtils';
+import { normalizeSpokenWordsAndNumbers } from '../services/voice/speechRecognition';
 
 interface BusinessSettlement {
   totalIncome: number;
@@ -1034,6 +1035,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
             const full: Transaction = { 
               ...t, 
               ...updated, 
+              amount: updated.amount !== undefined ? parseSafeAmount(updated.amount) : parseSafeAmount(t.amount),
               title: nextTitle,
               shortDisplayTitle: updated.shortDisplayTitle || (updated.title ? updated.title : t.shortDisplayTitle),
               isPending: false,
@@ -1049,19 +1051,19 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       } else {
         const full: Transaction = {
           id: id || `tx_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
-          amount: Number(updated.amount || 0),
           currency: '₹',
           type: updated.type || 'expense',
           category: updated.category || 'Others',
           title: updated.title || 'Expense',
           shortDisplayTitle: updated.shortDisplayTitle || updated.title || 'Expense',
-          date: updated.date || new Date().toISOString().split('T')[0],
+          date: updated.date || getLocalISODate(),
           relativeDateText: 'Today',
           timestamp: updated.timestamp || Date.now(),
           confidenceScore: 100,
           paymentMethod: updated.paymentMethod || 'UPI',
           mode: updated.mode || accountMode,
           ...updated,
+          amount: parseSafeAmount(updated.amount),
           userId: activeUserId,
           enteredBy: myCanonicalName,
           isPending: false
@@ -1149,6 +1151,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
         const full: Transaction = {
           ...t,
           ...cleared,
+          amount: parseSafeAmount(cleared.amount ?? t.amount),
           shortDisplayTitle: cleared.title || t.shortDisplayTitle,
           isPending: false,
           userId: activeUserId,
@@ -1221,12 +1224,20 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       senderName: effectiveSender
     };
 
-    const lower = text.toLowerCase().trim();
-    const isConversationalQuery = /^(hello|hi|namaste|hey|who are you|what|how|why|show|total|summary|balance|help|clear|delete|remove|update|change|set budget)/i.test(lower);
+    const normalizedForCheck = normalizeSpokenWordsAndNumbers(text);
+    const lower = normalizedForCheck.toLowerCase().trim();
+    const isConversationalQuery =
+      lower.endsWith('?') ||
+      /^(hello|hi|namaste|hey|who|what|when|where|which|why|how|did|do|does|can|could|show|find|search|check|list|tell|total|summary|balance|settlement|hisaab|hisab|kitna|kahan|kab|kaunsa|batao|help|clear|delete|remove|undo|cancel|update|edit|change|actually|instead of|set budget|my budget|save memory)/i.test(
+        lower
+      ) ||
+      /\b(instead of|delete last|undo last|remove last|galat ho gaya|kitna hua|kitna aaya|kitna dena|kitna lena)\b/i.test(
+        lower
+      );
 
-    // ── FAST PATH (0ms INSTANT): Local transaction parser for any entry with numbers ──
-    if (!audioBlob && !isConversationalQuery && /\d+/.test(text)) {
-      const parsedItems: Transaction[] = parseMultiInput(text, aiMemory).map((tx, idx) => ({
+    // ── FAST PATH (0ms INSTANT): Local transaction parser for any entry with numbers (including comma-formatted or Hindi digits/words) ──
+    if (!audioBlob && !isConversationalQuery && /\d+/.test(normalizedForCheck)) {
+      const parsedItems: Transaction[] = parseMultiInput(normalizedForCheck, aiMemory).map((tx, idx) => ({
         ...tx,
         id: `tx_${nowTs}_${idx}_${Math.random().toString(36).substring(2, 7)}`,
         timestamp: nowTs + idx,
@@ -1292,24 +1303,28 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const applyAgentToolAction = (agentRes: any): Transaction[] => {
         if (agentRes.action === 'CREATE_TRANSACTIONS' && agentRes.transactionsToCreate && agentRes.transactionsToCreate.length > 0) {
           cleanupStalePendingItems();
-          const newTxList: Transaction[] = agentRes.transactionsToCreate.map((t: any, idx: number) => ({
-            id: `tx_${Date.now()}_${idx}_${Math.random().toString(36).substring(2, 7)}`,
-            amount: Number(t.amount || 0),
-            currency: '₹',
-            type: t.type || 'expense',
-            category: (t.category as Category) || 'Others',
-            title: t.title || 'Expense',
-            merchant: t.merchant,
-            paymentMethod: (t.paymentMethod as PaymentMethod) || 'UPI',
-            date: new Date().toISOString().split('T')[0],
-            relativeDateText: 'Today',
-            timestamp: Date.now() + idx,
-            confidenceScore: 95,
-            isPending: true,
-            person: t.person,
-            mode: accountMode,
-            enteredBy: effectiveSender
-          }));
+          const newTxList: Transaction[] = agentRes.transactionsToCreate
+            .map((t: any, idx: number) => ({
+              id: `tx_${Date.now()}_${idx}_${Math.random().toString(36).substring(2, 7)}`,
+              amount: parseSafeAmount(t.amount),
+              currency: '₹',
+              type: t.type || 'expense',
+              category: (t.category as Category) || 'Others',
+              title: t.title || (t.type === 'income' ? 'Revenue' : 'Expense'),
+              merchant: t.merchant,
+              paymentMethod: (t.paymentMethod as PaymentMethod) || 'UPI',
+              date: t.date || getLocalISODate(),
+              relativeDateText: 'Today',
+              timestamp: Date.now() + idx,
+              confidenceScore: 95,
+              isPending: true,
+              person: t.person,
+              mode: accountMode,
+              enteredBy: effectiveSender
+            }))
+            .filter((t: Transaction) => t.amount > 0);
+
+          if (!newTxList.length) return [];
 
           addTransactionsBatch(newTxList);
           setPendingReviewItems(newTxList);
@@ -1356,8 +1371,9 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
         if (agentRes && !isConnectionError) {
           let createdItems = applyAgentToolAction(agentRes);
 
-          if (!createdItems.length && /\d+/.test(text)) {
-            const fallbackExtracted: Transaction[] = parseMultiInput(text, aiMemory).map((tx, idx) => ({
+          // Only fall back to local extraction if the LLM explicitly intended CREATE_TRANSACTIONS
+          if (!createdItems.length && agentRes.action === 'CREATE_TRANSACTIONS' && /\d+/.test(normalizedForCheck)) {
+            const fallbackExtracted: Transaction[] = parseMultiInput(normalizedForCheck, aiMemory).map((tx, idx) => ({
               ...tx,
               id: `tx_${Date.now()}_${idx}_${Math.random().toString(36).substring(2, 7)}`,
               isPending: true,

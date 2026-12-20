@@ -67,3 +67,46 @@ export function getStartOfTodayTimestamp(): number {
   d.setHours(0, 0, 0, 0);
   return d.getTime();
 }
+
+/**
+ * Returns local YYYY-MM-DD (prevents UTC shift between 12:00 AM and 5:30 AM IST).
+ */
+export function getLocalISODate(d: Date = new Date()): string {
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+/**
+ * Safely parses numeric amounts from numbers or strings containing Indian/Western commas,
+ * currency symbols, Devanagari digits, or multipliers (k, lakh, lac, cr, crore, hazaar, thousand).
+ */
+export function parseSafeAmount(raw: unknown): number {
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) ? raw : 0;
+  }
+  if (raw === null || raw === undefined) return 0;
+
+  const devanagariDigits = '०१२३४५६७८९';
+  let str = String(raw)
+    .replace(/[०-९]/g, ch => String(devanagariDigits.indexOf(ch)))
+    .replace(/(\d),(?=\d)/g, '$1')
+    .trim();
+
+  if (!str) return 0;
+
+  const multMatch = str.match(/(-?\d+(?:\.\d+)?)\s*(cr|crore|crores|lakh|lac|lakhs|lacs|k|thousand|hazaar|hazar)\b/i);
+  if (multMatch) {
+    const base = parseFloat(multMatch[1]);
+    const unit = multMatch[2].toLowerCase();
+    if (!Number.isFinite(base)) return 0;
+    if (unit.startsWith('cr')) return Math.round(base * 10000000 * 100) / 100;
+    if (unit.startsWith('la')) return Math.round(base * 100000 * 100) / 100;
+    return Math.round(base * 1000 * 100) / 100;
+  }
+
+  const cleaned = str.replace(/[^0-9.-]/g, '');
+  const val = parseFloat(cleaned);
+  return Number.isFinite(val) ? val : 0;
+}

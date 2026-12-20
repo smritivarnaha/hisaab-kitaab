@@ -90,6 +90,7 @@ export interface ReceiptData {
   merchant: string;
   date: string;
   totalAmount: number;
+  type?: 'expense' | 'income';
   gstNumber?: string;
   taxAmount?: number;
   items: ReceiptItem[];

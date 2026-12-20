@@ -11,7 +11,7 @@ import { AnalyticsPanel } from './AnalyticsPanel';
 import { TransactionEditModal } from '../common/TransactionEditModal';
 import { UserAvatarBadge } from '../common/UserAvatarBadge';
 import { getPartnerTransferPerspective } from '../../utils/transferPerspective';
-import { formatGlobalDate, sortTransactionsLatestFirst } from '../../utils/dateUtils';
+import { formatGlobalDate, sortTransactionsLatestFirst, getLocalISODate, parseSafeAmount } from '../../utils/dateUtils';
 import { 
   Search, 
   ArrowUpRight,
@@ -86,7 +86,7 @@ export const DashboardOverview: React.FC = () => {
     const now = new Date();
     const currentYear = now.getFullYear();
     const currentMonth = now.getMonth(); // 0-indexed
-    const todayStr = now.toISOString().split('T')[0];
+    const todayStr = getLocalISODate(now);
 
     return finalizedTransactions.filter(t => {
       if (selectedPeriod === 'all') return true;
@@ -108,7 +108,7 @@ export const DashboardOverview: React.FC = () => {
       if (isNaN(tDate.getTime())) return true;
 
       if (selectedPeriod === 'today') {
-        const tDateStr = t.date ? t.date.split('T')[0] : tDate.toISOString().split('T')[0];
+        const tDateStr = t.date ? t.date.split('T')[0] : getLocalISODate(tDate);
         return tDateStr === todayStr;
       }
       if (selectedPeriod === 'this_month') {
@@ -132,17 +132,21 @@ export const DashboardOverview: React.FC = () => {
 
   const totalExpense = periodFilteredTransactions
     .filter(t => t.type === 'expense')
-    .reduce((sum, t) => sum + Number(t.amount || 0), 0);
+    .reduce((sum, t) => sum + parseSafeAmount(t.amount), 0);
 
   const totalIncome = periodFilteredTransactions
     .filter(t => t.type === 'income')
-    .reduce((sum, t) => sum + Number(t.amount || 0), 0);
+    .reduce((sum, t) => sum + parseSafeAmount(t.amount), 0);
 
   const totalLent = periodFilteredTransactions
-    .filter(t => t.type === 'lent')
-    .reduce((sum, t) => sum + Number(t.amount || 0), 0);
+    .filter(t => t.type === 'lent' && !(t.notes || '').includes('[Settled]'))
+    .reduce((sum, t) => sum + parseSafeAmount(t.amount), 0);
 
-  const currentBalance = totalIncome - totalExpense - totalLent;
+  const totalBorrowed = periodFilteredTransactions
+    .filter(t => t.type === 'borrowed' && !(t.notes || '').includes('[Settled]'))
+    .reduce((sum, t) => sum + parseSafeAmount(t.amount), 0);
+
+  const currentBalance = totalIncome + totalBorrowed - totalExpense - totalLent;
 
   const filteredTransactions = periodFilteredTransactions.filter(t => {
     const pt = (t.type === 'borrowed' || t.type === 'lent')
@@ -154,13 +158,20 @@ export const DashboardOverview: React.FC = () => {
     if (txTypeFilter === 'debit' && !isDebit) return false;
     if (txTypeFilter === 'credit' && !isCredit) return false;
 
+    const q = searchTerm.trim().toLowerCase();
+    if (!q) return true;
+    const numericQuery = q.replace(/,/g, '');
+    const amtStr = String(parseSafeAmount(t.amount));
+
     const matchesSearch = 
-      (t.notes || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
-      t.category.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      (t.merchant || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
-      (t.person || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
-      t.paymentMethod.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      (t.title || '').toLowerCase().includes(searchTerm.toLowerCase());
+      (t.notes || '').toLowerCase().includes(q) ||
+      t.category.toLowerCase().includes(q) ||
+      (t.merchant || '').toLowerCase().includes(q) ||
+      (t.person || '').toLowerCase().includes(q) ||
+      (t.enteredBy || '').toLowerCase().includes(q) ||
+      t.paymentMethod.toLowerCase().includes(q) ||
+      (t.title || '').toLowerCase().includes(q) ||
+      (numericQuery.length > 0 && /^\d+(\.\d+)?$/.test(numericQuery) && amtStr.includes(numericQuery));
 
     return matchesSearch;
   });
@@ -170,7 +181,12 @@ export const DashboardOverview: React.FC = () => {
   };
 
   const handleSettle = (id: string) => {
-    updateTransaction(id, { type: 'income', notes: 'Settled' });
+    const target = transactions.find(t => t.id === id);
+    const existingNotes = (target?.notes || '').trim();
+    if (existingNotes.includes('[Settled]')) return;
+    updateTransaction(id, {
+      notes: existingNotes ? `${existingNotes} [Settled]` : '[Settled]'
+    });
   };
 
   const formatDateDisplay = (dateStr: string, relText?: string) => {

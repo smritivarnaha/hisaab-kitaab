@@ -12,6 +12,7 @@ import {
 import { parseMultiInput } from './parser';
 import { apiUrl } from '../../utils/apiUrl';
 import { isValidGeminiKey } from '../../utils/aiKeys';
+import { getLocalISODate, parseSafeAmount } from '../../utils/dateUtils';
 import { PcmMicrophoneStreamer, Pcm24kAudioPlayer } from '../voice/pcmAudioEngine';
 import { VoiceRecognitionService, normalizeSpokenWordsAndNumbers } from '../voice/speechRecognition';
 
@@ -248,7 +249,7 @@ export class LiveVoiceAgentSession {
     const bridge = this.getBridge();
     const uid = bridge.currentUser?.id || 'praveen';
     const authorName = canonicalUserName(uid, bridge.currentUser?.name);
-    const todayIso = new Date().toISOString().split('T')[0];
+    const todayIso = getLocalISODate();
 
     if (name === 'log_transactions') {
       const rawEntries = Array.isArray(args.entries) ? args.entries : [];
@@ -261,13 +262,14 @@ export class LiveVoiceAgentSession {
       const validTypes: TransactionType[] = ['expense', 'income', 'lent', 'borrowed'];
 
       const created: Transaction[] = rawEntries
-        .filter((e: any) => Number(e.amount) > 0)
+        .filter((e: any) => parseSafeAmount(e.amount) > 0)
         .map((e: any, idx: number) => {
+          const cleanAmount = parseSafeAmount(e.amount);
           const cleanType: TransactionType = validTypes.includes(e.type) ? e.type : 'expense';
           const cleanCategory: Category = CATEGORIES_LIST.includes(e.category as Category)
             ? (e.category as Category)
             : 'Others';
-          const cleanTitle = String(e.title || (cleanType === 'income' ? 'Income' : 'Expense')).trim();
+          const cleanTitle = String(e.title || (cleanType === 'income' ? 'Revenue' : 'Expense')).trim();
           const cleanMethod: PaymentMethod =
             (['UPI', 'Cash', 'Bank Transfer', 'Credit Card', 'Debit Card'] as PaymentMethod[]).includes(e.paymentMethod)
               ? e.paymentMethod
@@ -275,7 +277,7 @@ export class LiveVoiceAgentSession {
 
           return {
             id: `tx_live_${now}_${idx}_${Math.random().toString(36).substring(2, 6)}`,
-            amount: Number(e.amount),
+            amount: cleanAmount,
             currency: '₹',
             type: cleanType,
             category: cleanCategory,
