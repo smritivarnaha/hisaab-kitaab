@@ -44,8 +44,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       const sql = getDb();
       if (sql) {
         try {
-          const rows: any = await sql`SELECT "settings" FROM user_settings WHERE "userId" = ${String(userId).toLowerCase().trim()} LIMIT 1`;
-          const dbKey = rows?.[0]?.settings?.apiKey;
+          const rows: any = await sql`SELECT "settingsJson" FROM user_settings WHERE "userId" = ${String(userId).toLowerCase().trim()} LIMIT 1`;
+          const parsedSettings = rows?.[0]?.settingsJson ? JSON.parse(rows[0].settingsJson) : null;
+          const dbKey = parsedSettings?.apiKey;
           if (isValidGeminiApiKey(dbKey)) {
             resolvedKey = dbKey.trim();
           }

@@ -28,35 +28,52 @@ async function ensureTable(sql: ReturnType<typeof neon>) {
         "userId" TEXT NOT NULL DEFAULT 'nandini'
       )
     `;
+    // Safely migrate legacy ai_memory tables that were created without "id" / "memoryJson" / "updatedAt" / "userId"
+    await sql`ALTER TABLE ai_memory ADD COLUMN IF NOT EXISTS "id" TEXT`;
+    await sql`ALTER TABLE ai_memory ADD COLUMN IF NOT EXISTS "memoryJson" TEXT`;
+    await sql`ALTER TABLE ai_memory ADD COLUMN IF NOT EXISTS "updatedAt" BIGINT`;
+    await sql`ALTER TABLE ai_memory ADD COLUMN IF NOT EXISTS "userId" TEXT DEFAULT 'nandini'`;
     await sql`CREATE INDEX IF NOT EXISTS idx_memory_user ON ai_memory ("userId")`;
     tableInitialized = true;
-  } catch {}
+  } catch (err) {
+    console.warn('ai_memory ensureTable warning:', err);
+  }
 }
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET,OPTIONS,POST');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-User-Id');
   if (req.method === 'OPTIONS') return res.status(200).end();
 
   let sql: any;
-  try { sql = getDb(); } catch (err: any) { return res.status(500).json({ error: err.message }); }
+  try {
+    sql = getDb();
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message });
+  }
 
   try {
     if (!tableInitialized) {
       await ensureTable(sql);
     }
 
-    const userId = (req.query.userId || req.headers['x-user-id'] || 'nandini') as string;
+    const userId = String(req.query.userId || req.headers['x-user-id'] || 'nandini').toLowerCase().trim();
+    const memoryId = 'memory_' + userId;
 
     if (req.method === 'GET') {
       const rows: any = await sql`
-        SELECT * FROM ai_memory WHERE "userId" = ${userId} OR "id" = ${'memory_' + userId} LIMIT 1
+        SELECT * FROM ai_memory
+        WHERE "userId" = ${userId} OR "id" = ${memoryId}
+        ORDER BY "updatedAt" DESC NULLS LAST
+        LIMIT 1
       `;
       if (!rows.length) return res.status(200).json(null);
+      const raw = rows[0].memoryJson ?? rows[0].memory ?? rows[0].data ?? null;
+      if (!raw) return res.status(200).json(null);
+      if (typeof raw === 'object') return res.status(200).json(raw);
       try {
-        const parsed = JSON.parse(rows[0].memoryJson);
-        return res.status(200).json(parsed);
+        return res.status(200).json(JSON.parse(String(raw)));
       } catch {
         return res.status(200).json(null);
       }
@@ -66,18 +83,30 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       const body = req.body;
       if (!body) return res.status(400).json({ error: 'Missing memory payload' });
 
-      const memoryId = 'memory_' + userId;
       const jsonStr = JSON.stringify(body);
       const now = Date.now();
 
-      await sql`
-        INSERT INTO ai_memory ("id", "memoryJson", "updatedAt", "userId")
-        VALUES (${memoryId}, ${jsonStr}, ${now}, ${userId})
-        ON CONFLICT ("id") DO UPDATE SET
-          "memoryJson" = EXCLUDED."memoryJson",
-          "updatedAt" = EXCLUDED."updatedAt",
-          "userId" = EXCLUDED."userId"
+      const existing: any = await sql`
+        SELECT "userId", "id" FROM ai_memory
+        WHERE "userId" = ${userId} OR "id" = ${memoryId}
+        LIMIT 1
       `;
+
+      if (existing.length > 0) {
+        await sql`
+          UPDATE ai_memory
+          SET "memoryJson" = ${jsonStr},
+              "updatedAt" = ${now},
+              "id" = ${memoryId},
+              "userId" = ${userId}
+          WHERE "userId" = ${userId} OR "id" = ${memoryId}
+        `;
+      } else {
+        await sql`
+          INSERT INTO ai_memory ("id", "memoryJson", "updatedAt", "userId")
+          VALUES (${memoryId}, ${jsonStr}, ${now}, ${userId})
+        `;
+      }
       return res.status(200).json({ success: true });
     }
 
