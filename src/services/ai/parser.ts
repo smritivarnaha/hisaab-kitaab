@@ -142,13 +142,12 @@ function parseAmount(text: string): { amount: number | null; matchText: string |
     }
   }
 
-  // 3. Plain numeric amount (if multiple numbers exist in one phrase like "Phase 2 Dr Prince 13000", pick the last/amount token > 0)
+  // 3. Plain numeric amount (if multiple numbers exist in one phrase like "6 Venus SEO 40000" or "40000 6 Venus SEO", pick the largest financial figure)
   const allNums = Array.from(cleaned.matchAll(/\b(\d+(?:\.\d{1,2})?)\b/g));
   if (allNums.length > 0) {
-    // Prefer the largest or trailing financial figure when an earlier small integer is part of a label (e.g. "Phase 2 13000")
-    const chosen = allNums.length > 1 && parseFloat(allNums[allNums.length - 1][1]) > 0
-      ? allNums[allNums.length - 1]
-      : allNums[0];
+    const chosen = allNums.reduce((best, cur) =>
+      parseFloat(cur[1]) >= parseFloat(best[1]) ? cur : best
+    );
     const val = parseFloat(chosen[1]);
     if (!isNaN(val) && val > 0) {
       return { amount: val, matchText: chosen[0] };
@@ -182,48 +181,113 @@ function parseDate(text: string): { date: string; relativeText: string; explicit
 }
 
 // AI decides category automatically; if confused, assign 'Others' (Miscellaneous)
-function parseCategory(text: string, memory: AIMemoryMap = DEFAULT_MEMORY): { category: Category; confidenceBoost: number } {
+export function parseCategory(text: string, memory: AIMemoryMap = DEFAULT_MEMORY): { category: Category; confidenceBoost: number } {
   const lower = text.toLowerCase();
 
   const merchants = memory?.merchants || {};
   for (const [merchantKey, cat] of Object.entries(merchants)) {
-    if (lower.includes(merchantKey)) {
+    if (merchantKey && lower.includes(merchantKey.toLowerCase()) && cat !== 'Others') {
       return { category: cat as Category, confidenceBoost: 20 };
     }
   }
 
-  if (/petrol|diesel|fuel|cng|gasoline|engine oil|vehicle fuel/i.test(lower)) {
+  // 1. Agency Software, AI, Hosting, Domains & SaaS Tools
+  if (
+    /\b(claude|antigravity|openai|chatgpt|gpt|gemini|cursor|rankved|monkey\s*indexer|indexer|ahrefs|semrush|moz|screaming\s*frog|wordfence|hostinger|hosting|domain|godaddy|namecheap|cloudflare|vercel|aws|digitalocean|server|ssl|cpanel|plugin|theme|elementor|canva|figma|notion|slack|zoom|saas|subscription|forex)\b/i.test(
+      lower
+    )
+  ) {
+    return { category: 'Software & AI Tools', confidenceBoost: 30 };
+  }
+
+  // 2. Client Services, SEO, GMB, Link Building & Digital Agency Projects (checked BEFORE Healthcare so "Adarsh Hospital SEO" -> Client Services / SEO!)
+  if (
+    /\b(seo|gmb|haro|link\s*building|backlink|backlinks|guest\s*post|outreach|pr\s*link|content\s*writing|copywriting|website|web\s*design|landing\s*page|retainer|medisyn|6venus|venus\s*seo|falcon\s*projects?)\b/i.test(
+      lower
+    )
+  ) {
+    return { category: 'Client Services / SEO', confidenceBoost: 30 };
+  }
+
+  // 3. Fuel
+  if (/\b(petrol|diesel|fuel|cng|gasoline|engine\s*oil|vehicle\s*fuel|hpcl|bpcl|indian\s*oil|shell)\b/i.test(lower)) {
     return { category: 'Fuel', confidenceBoost: 25 };
   }
-  if (/chai|tea|coffee|ccd|starbucks|food|lunch|dinner|breakfast|biryani|swiggy|zomato|restaurant|burger|pizza|samosa|momos|snack|khana|piya|churan|chooran|hajmola|candy|sweet|mithai|dosa|idli|paneer|chicken|mutton|roti|sabji|curry|thali|coke|pepsi|juice|lassi|soda|peena/i.test(lower)) {
+
+  // 4. Food & Drinks
+  if (
+    /\b(chai|tea|coffee|ccd|starbucks|food|lunch|dinner|breakfast|biryani|swiggy|zomato|restaurant|cafe|dhaba|burger|pizza|samosa|momos|kachori|pakora|snack|khana|piya|churan|chooran|hajmola|candy|chocolate|ice\s*cream|cake|pastry|sweet|mithai|dosa|idli|vada|poha|paratha|paneer|chicken|mutton|fish|roti|naan|sabji|curry|thali|coke|pepsi|juice|shake|lassi|chaas|coconut\s*water|nariyal\s*pani|soda|peena|paan|pan\s*k\s*patta)\b/i.test(
+      lower
+    )
+  ) {
     return { category: 'Food & Drinks', confidenceBoost: 25 };
   }
-  if (/grocery|milk|doodh|sabzi|vegetables|fruit|kirana|ration|blinkit|zepto|instamart|bread|eggs|toothbrush|brush|toothpaste|paste|soap|shampoo|conditioner|detergent|harpic|tissue|wiper|cleaner|personal care|toiletries|atta|chawal|dal|rice|oil|masala|spices|namkeen|biscuit|kurkure|lays|chips/i.test(lower)) {
+
+  // 5. Grocery & Daily Household Essentials
+  if (
+    /\b(grocery|groceries|milk|doodh|dudh|curd|dahi|butter|ghee|cheese|sabzi|vegetables?|veggies|fruits?|apple|banana|mango|papaya|pomegranate|anar|singhada|makhana|dry\s*fruits?|badam|kaju|kismis|walnut|dates|kirana|ration|blinkit|zepto|instamart|bigbasket|dmart|reliance\s*smart|bread|eggs?|anda|toothbrush|brush|toothpaste|paste|soap|facewash|shampoo|conditioner|oil|groundnut\s*oil|mustard\s*oil|sunflower\s*oil|detergent|surf|ariel|vim|harpic|lizol|phenyl|tissue|napkin|wiper|broom|jhadu|cleaner|personal\s*care|toiletries|atta|maida|besan|suji|poha|chawal|dal|rajma|chole|rice|sugar|cheeni|jaggery|gud|salt|namak|masala|spices|adrak|ginger|garlic|lehsun|onion|pyaaz|potato|aloo|tomato|tamatar|namkeen|biscuits?|kurkure|lays|chips)\b/i.test(
+      lower
+    )
+  ) {
     return { category: 'Grocery', confidenceBoost: 25 };
   }
-  if (/electricity|bijli|recharge|wifi|broadband|rent|kiraya|water bill|gas bill|mobile bill|maintenance/i.test(lower)) {
+
+  // 6. Bills, Recharges, Repairs & Home Utilities
+  if (
+    /\b(electricity|bijli|power\s*bill|recharge|mobile\s*recharge|jio|airtel|vi|bsnl|dth|tatasky|tata\s*play|wifi|broadband|internet|fiber|rent|kiraya|house\s*rent|office\s*rent|water\s*bill|gas\s*bill|gas\s*cylinder|cylinder|lpg|indane|hp\s*gas|bharat\s*gas|mobile\s*bill|postpaid|maintenance|society\s*bill|repair|repairing|induction\s*repair|ac\s*repair|fridge|washing\s*machine|plumber|electrician|carpenter|maid|cook|laundry|ironing|press|garbage)\b/i.test(
+      lower
+    )
+  ) {
     return { category: 'Bills & Utilities', confidenceBoost: 25 };
   }
-  if (/clothes|cloth|shirt|pants|amazon|flipkart|shopping|shoes|zara|myntra|dress/i.test(lower)) {
+
+  // 7. Family, Puja, Dakshina & Gifts
+  if (
+    /\b(dakshina|shagun|gift|birthday\s*gift|anniversary|puja|pooja|mandir|temple|prasad|pandit|donation|charity|rakhi|diwali|holi)\b/i.test(
+      lower
+    )
+  ) {
+    return { category: 'Family & Gifts', confidenceBoost: 25 };
+  }
+
+  // 8. Shopping, Clothing & Electronics
+  if (
+    /\b(clothes|cloth|kapde|shirt|tshirt|t-shirt|jeans|pants|trouser|dhoti|kurta|kurti|saree|sari|suit|lehenga|dupatta|jacket|sweater|hoodie|undergarments|socks|amazon|flipkart|meesho|ajio|nykaa|shopping|mall|shoes|sandals|slippers|chappal|zara|myntra|h&m|dress|watch|bag|backpack|luggage|wallet|belt|sunglasses|spectacles|charger|cable|earphones|airpods|headphones|cover|case|tempered\s*glass|electronics|appliance|utensils|crockery|furniture|bedsheet|curtain)\b/i.test(
+      lower
+    )
+  ) {
     return { category: 'Shopping', confidenceBoost: 25 };
   }
-  if (/movie|cinema|netflix|hotstar|prime|game|gaming|concert|show|ticket/i.test(lower)) {
+
+  // 9. Entertainment
+  if (/\b(movie|cinema|pvr|inox|bookmyshow|netflix|hotstar|prime|spotify|youtube\s*premium|game|gaming|ps5|steam|concert|show|outing|club|party)\b/i.test(lower)) {
     return { category: 'Entertainment', confidenceBoost: 25 };
   }
-  if (/cab|uber|ola|auto|metro|bus|flight|train|parking|toll|fastag|travel|rapido/i.test(lower)) {
+
+  // 10. Travel & Commute
+  if (
+    /\b(cab|taxi|uber|ola|indrive|auto|rickshaw|e-rickshaw|erickshaw|metro|bus|redbus|flight|indigo|air\s*india|vistara|train|irctc|railway|station|airport|parking|toll|fastag|travel|trip|hotel|oyo|airbnb|stay|rapido|bike\s*taxi)\b/i.test(
+      lower
+    )
+  ) {
     return { category: 'Travel', confidenceBoost: 25 };
   }
-  if (/medicine|dawa|doctor|pharmacy|hospital|lab test|checkup|health/i.test(lower)) {
+
+  // 11. Healthcare
+  if (/\b(medicine|dawa|dawai|tablet|syrup|doctor|clinic|pharmacy|chemist|apollo|1mg|pharmeasy|hospital|lab\s*test|blood\s*test|xray|mri|scan|dental|dentist|eye\s*checkup|checkup|health|gym|fitness|protein|supplement)\b/i.test(lower)) {
     return { category: 'Healthcare', confidenceBoost: 25 };
   }
-  if (/sip|mutual fund|stock|stocks|crypto|share|investment|gold/i.test(lower)) {
+
+  // 12. Investments
+  if (/\b(sip|mutual\s*fund|zerodha|groww|upstox|stock|stocks|equity|ipo|crypto|share|investment|fd|fixed\s*deposit|ppf|nps|gold|silver)\b/i.test(lower)) {
     return { category: 'Investments', confidenceBoost: 25 };
   }
-  if (/salary|stipend|wages|paycheck|tankhah/i.test(lower)) {
+
+  // 13. Salary & Team Payouts
+  if (/\b(salary|stipend|wages|paycheck|tankhah|payroll|bonus)\b/i.test(lower)) {
     return { category: 'Salary', confidenceBoost: 30 };
   }
 
-  // If AI is confused, automatically assign Miscellaneous ('Others')
   return { category: 'Others', confidenceBoost: 0 };
 }
 
@@ -242,6 +306,10 @@ const HINGLISH_SPELLING_MAP: Record<string, string> = {
   'kapde': 'Clothes'
 };
 
+const UPPERCASE_ACRONYMS = new Set([
+  'seo', 'gmb', 'ai', 'api', 'upi', 'atm', 'emi', 'cc', 'gst', 'tds', 'pr', 'haro', 'aws', 'sms', 'otp', 'ppc', 'crm', 'erp', 'b2b', 'dth', 'lpg', 'cng'
+]);
+
 export function autocorrectTitleSpelling(title: string): string {
   const words = title.split(/\s+/).filter(Boolean);
   if (words.length === 1) {
@@ -249,7 +317,23 @@ export function autocorrectTitleSpelling(title: string): string {
     if (mapped) return mapped;
   }
   return words
-    .map(w => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase())
+    .map(w => {
+      const cleanLower = w.toLowerCase().replace(/[^a-z0-9]/g, '');
+      if (UPPERCASE_ACRONYMS.has(cleanLower)) {
+        return w.toUpperCase();
+      }
+      // Handle slash-separated names like "Vishal/Priya" or leading digits like "6Venus"
+      return w
+        .split('/')
+        .map(seg => {
+          const m = seg.match(/^(\d+)([A-Za-z]+)$/);
+          if (m) {
+            return m[1] + m[2].charAt(0).toUpperCase() + m[2].slice(1).toLowerCase();
+          }
+          return seg ? seg.charAt(0).toUpperCase() + seg.slice(1).toLowerCase() : seg;
+        })
+        .join('/');
+    })
     .join(' ');
 }
 
@@ -347,16 +431,32 @@ function extractName(text: string): string | undefined {
   return undefined;
 }
 
-export function parseSingleInput(input: string, memory: AIMemoryMap = DEFAULT_MEMORY): Transaction {
+export function parseSingleInput(
+  input: string,
+  memory: AIMemoryMap = DEFAULT_MEMORY,
+  mode: 'personal' | 'business' = 'personal'
+): Transaction {
   const smsResult = parseBankSMS(input);
   if (smsResult) return smsResult;
 
   const cleaned = normalizeInputText(normalizeSpokenWordsAndNumbers(stripNumericGroupingCommas(input.trim())));
-  const { amount } = parseAmount(cleaned);
+  const { amount, matchText } = parseAmount(cleaned);
   const { date, relativeText } = parseDate(cleaned);
   const { category, confidenceBoost: catBoost } = parseCategory(cleaned, memory);
   const { method: paymentMethod, explicit: isPaymentExplicit } = parsePaymentMethod(cleaned);
-  const { type, person, merchant, extractedReason, confidenceBoost: typeBoost } = parseTransactionTypeAndEntity(cleaned);
+  let { type, person, merchant, extractedReason, confidenceBoost: typeBoost } = parseTransactionTypeAndEntity(cleaned);
+
+  // In Business 50-50 mode, client SEO/GMB/Website project entries (e.g. "Medisyn SEO 40000", "Dr Prince SEO 43000", "6 Venus SEO 40000") are client income unless an expense/tool word is present!
+  if (
+    mode === 'business' &&
+    type === 'expense' &&
+    /\b(seo|gmb|website|retainer|medisyn|6venus|venus|dr\.?\s+[a-z]+|hospital|clinic|isha\s+care|falcon)\b/i.test(cleaned) &&
+    !/\b(spent|paid|bought|sent|tool|claude|antigravity|openai|chatgpt|cursor|rankved|indexer|ahrefs|semrush|wordfence|hosting|hostinger|domain|godaddy|cloudflare|vercel|haro|link\s*building|backlink|outreach|guest\s*post|fee|fees|forex|salary|ads)\b/i.test(
+      cleaned
+    )
+  ) {
+    type = 'income';
+  }
 
   let confidence = 50;
   if (amount !== null && amount > 0) confidence += 25;
@@ -368,16 +468,28 @@ export function parseSingleInput(input: string, memory: AIMemoryMap = DEFAULT_ME
   let notes: string | undefined = undefined;
   let isPending = false;
 
-  // Strip amounts, currencies, multipliers, action verbs, dates, and payment methods to isolate the pure item/entity title
-  let strippedTitle = cleaned
-    .replace(
-      /(?:₹|rs\.?|inr)\s*\d+(?:,\d+)*(?:\.\d+)?\s*(?:cr|crore|crores|lakh|lac|lakhs|lacs|k|thousand|hazaar|hazar|sau|hundred|rs\.?|rupees?|rupaye|inr|\/-)?/gi,
-      ' '
-    )
-    .replace(
-      /\b\d+(?:,\d+)*(?:\.\d+)?\s*(?:cr|crore|crores|lakh|lac|lakhs|lacs|k|thousand|hazaar|hazar|sau|hundred|rs\.?|rupees?|rupaye|inr|\/-)?\b/gi,
-      ' '
-    )
+  // Strip ONLY the matched financial amount token (preserving brand/quantity digits like "6 Venus SEO" or "Medisyn 2 SEO Projects"!)
+  let withoutMatchedAmount = cleaned;
+  if (matchText) {
+    const escapedMatch = matchText.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const specificAmtRegex = new RegExp(
+      `(?:₹|rs\\.?|inr)?\\s*${escapedMatch}\\s*(?:cr|crore|crores|lakh|lac|lakhs|lacs|k|thousand|hazaar|hazar|sau|hundred|rs\\.?|rupees?|rupaye|inr|\\/-)?`,
+      'i'
+    );
+    withoutMatchedAmount = withoutMatchedAmount.replace(specificAmtRegex, ' ');
+  } else {
+    withoutMatchedAmount = withoutMatchedAmount
+      .replace(
+        /(?:₹|rs\.?|inr)\s*\d+(?:,\d+)*(?:\.\d+)?\s*(?:cr|crore|crores|lakh|lac|lakhs|lacs|k|thousand|hazaar|hazar|sau|hundred|rs\.?|rupees?|rupaye|inr|\/-)?/gi,
+        ' '
+      )
+      .replace(
+        /\b\d+(?:,\d+)*(?:\.\d+)?\s*(?:cr|crore|crores|lakh|lac|lakhs|lacs|k|thousand|hazaar|hazar|sau|hundred|rs\.?|rupees?|rupaye|inr|\/-)?\b/gi,
+        ' '
+      );
+  }
+
+  let strippedTitle = withoutMatchedAmount
     .replace(/^(?:hi|hello|hey|so|i|we)\s+(?:how are you|hope you are well)?\s*(?:so|then)?\s*/i, ' ')
     .replace(/\b(?:i|we|have|had|has|just|also)\b/gi, ' ')
     .replace(
@@ -482,7 +594,11 @@ function isPureAmountFragment(fragment: string): boolean {
   return withoutAmt.length === 0;
 }
 
-export function parseMultiInput(text: string, memory: AIMemoryMap = DEFAULT_MEMORY): Transaction[] {
+export function parseMultiInput(
+  text: string,
+  memory: AIMemoryMap = DEFAULT_MEMORY,
+  mode: 'personal' | 'business' = 'personal'
+): Transaction[] {
   if (!text || !text.trim()) return [];
 
   // 1. Strip digit-grouping commas FIRST ("13,000" -> "13000", "1,50,000" -> "150000") & convert spoken Hinglish number words
@@ -513,13 +629,11 @@ export function parseMultiInput(text: string, memory: AIMemoryMap = DEFAULT_MEMO
     const currHasAmt = fragmentHasAmount(curr);
 
     if (!currHasAmt && i + 1 < rawParts.length) {
-      // Prefix label without amount ("Dr Prince" + "13000" -> "Dr Prince 13000")
       rawParts[i + 1] = `${curr} ${rawParts[i + 1]}`.trim();
       continue;
     }
 
     if (isPureAmountFragment(curr) && i + 1 < rawParts.length && !fragmentHasAmount(rawParts[i + 1])) {
-      // Amount followed by trailing label ("13000" + "Dr Prince revenue" -> "13000 Dr Prince revenue")
       rawParts[i + 1] = `${curr} ${rawParts[i + 1]}`.trim();
       continue;
     }
@@ -532,16 +646,34 @@ export function parseMultiInput(text: string, memory: AIMemoryMap = DEFAULT_MEMO
     parts.push(curr);
   }
 
-  // 4. If still a single combined line with multiple unseparated item-amount pairs (e.g. "30 banana 50 aloo 80 apple")
+  // 4. If still a single unseparated line with multiple genuine item-price pairs (e.g. "30 banana 50 aloo 80 apple" or "Petrol 2200 Chai 60")
+  //    NEVER split brand/quantity digits like "6 Venus SEO 40000", "40000 6 VENUS SEO", "Medisyn 2 SEO projects 30000", or "2 kg aloo 60"!
   if (parts.length === 1) {
     const singleLine = parts[0];
-    const amountTokens = singleLine.match(/\b\d+(?:\.\d+)?\s*(?:cr|crore|lakh|lac|k|thousand|hazaar|rs\.?|rupees?|rupaye|inr)?\b/gi) || [];
-    if (amountTokens.length > 1) {
-      const multiMatches = singleLine.match(
-        /(?:(?:(?:₹|rs\.?|inr)?\s*\d+(?:\.\d+)?\s*(?:cr|crore|lakh|lac|k|thousand|hazaar|rs\.?|rupees?|rupaye|inr)?\s+(?:for\s+|on\s+)?[A-Za-z][A-Za-z.\s-]*)|(?:[A-Za-z][A-Za-z.\s-]*?\s+(?:₹|rs\.?|inr)?\s*\d+(?:\.\d+)?\s*(?:cr|crore|lakh|lac|k|thousand|hazaar|rs\.?|rupees?|rupaye|inr)?))/gi
+    const hasAdjacentNumbers = /\b\d+\s+\d+\b/.test(singleLine);
+    const hasQuantityOrBrandDigit =
+      /\b\d+\s*(?:kg|g|gm|gms|ltr|l|ml|pc|pcs|packet|packets|plate|plates|cup|cups|projects?|months?|days?|bhk|venus)\b/i.test(
+        singleLine
       );
-      if (multiMatches && multiMatches.length > 1) {
-        parts = multiMatches.map(p => p.trim()).filter(Boolean);
+
+    if (!hasAdjacentNumbers && !hasQuantityOrBrandDigit) {
+      const amountTokens =
+        singleLine.match(/\b\d+(?:\.\d+)?\s*(?:cr|crore|lakh|lac|k|thousand|hazaar|rs\.?|rupees?|rupaye|inr)?\b/gi) || [];
+      const allGenuinePrices =
+        amountTokens.length > 1 &&
+        amountTokens.every(tok => {
+          const hasUnit = /(?:cr|crore|lakh|lac|k|thousand|hazaar|rs\.?|rupees?|rupaye|inr)/i.test(tok);
+          const num = parseFloat(tok);
+          return hasUnit || num >= 10;
+        });
+
+      if (allGenuinePrices) {
+        const multiMatches = singleLine.match(
+          /(?:(?:(?:₹|rs\.?|inr)?\s*\d+(?:\.\d+)?\s*(?:cr|crore|lakh|lac|k|thousand|hazaar|rs\.?|rupees?|rupaye|inr)?\s+(?:for\s+|on\s+)?[A-Za-z][A-Za-z.\s/-]*)|(?:[A-Za-z][A-Za-z.\s/-]*?\s+(?:₹|rs\.?|inr)?\s*\d+(?:\.\d+)?\s*(?:cr|crore|lakh|lac|k|thousand|hazaar|rs\.?|rupees?|rupaye|inr)?))/gi
+        );
+        if (multiMatches && multiMatches.length > 1) {
+          parts = multiMatches.map(p => p.trim()).filter(Boolean);
+        }
       }
     }
   }
@@ -554,7 +686,7 @@ export function parseMultiInput(text: string, memory: AIMemoryMap = DEFAULT_MEMO
 
   for (const part of parts) {
     if (!part) continue;
-    const tx = parseSingleInput(part, memory);
+    const tx = parseSingleInput(part, memory, mode);
     if (inheritType && !hasExplicitOwnType(part)) {
       tx.type = inheritType;
       if (tx.title === 'Reason Missing' && inheritType === 'income') {

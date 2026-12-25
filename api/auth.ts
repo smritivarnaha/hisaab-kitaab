@@ -142,12 +142,18 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         return res.status(404).json({ error: 'User not found' });
       }
 
-      if (rows[0].password !== oldPassword) {
+      const cleanOld = String(oldPassword).trim();
+      const cleanNew = String(newPassword).trim();
+      if (!cleanNew) {
+        return res.status(400).json({ error: 'New password cannot be empty' });
+      }
+
+      if ((rows[0].password || '').trim() !== cleanOld) {
         return res.status(400).json({ error: 'Current password does not match' });
       }
 
       await sql`
-        UPDATE app_users SET "password" = ${newPassword}, "updatedAt" = ${Date.now()}
+        UPDATE app_users SET "password" = ${cleanNew}, "updatedAt" = ${Date.now()}
         WHERE "id" = ${userId}
       `;
 

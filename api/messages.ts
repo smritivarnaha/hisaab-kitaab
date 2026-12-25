@@ -35,8 +35,8 @@ async function ensureTable(sql: ReturnType<typeof neon>) {
       )
     `;
     await sql`CREATE INDEX IF NOT EXISTS idx_messages_user_time ON chat_messages ("userId", "timestamp" DESC)`;
-    // Purge messages older than 36 hours once on cold start
-    const cutoff = Date.now() - 36 * 60 * 60 * 1000;
+    // Retain last 7 days of chat history so entries made late at night don't vanish the next morning
+    const cutoff = Date.now() - 7 * 24 * 60 * 60 * 1000;
     await sql`DELETE FROM chat_messages WHERE "timestamp" < ${cutoff}`;
     tableInitialized = true;
   } catch {}
@@ -62,10 +62,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     if (req.method === 'GET') {
       const sinceParam = req.query.since ? Number(req.query.since) : NaN;
-      // Start of current day (midnight 00:00:00)
-      const startOfToday = new Date();
-      startOfToday.setHours(0, 0, 0, 0);
-      const minTimestamp = !isNaN(sinceParam) && sinceParam > 0 ? sinceParam : startOfToday.getTime();
+      // Default to last 7 days of chat history
+      const sevenDaysAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
+      const minTimestamp = !isNaN(sinceParam) && sinceParam > 0 ? sinceParam : sevenDaysAgo;
 
       // Each user has their own isolated AI Accountant chat & pending verification cards (prevents partner draft cross-contamination)
       const rows: any = isPartner

@@ -92,20 +92,25 @@ export async function syncOfflineQueueWithServer(
     }
   }
 
-  // Flush offline deletes
+  // Flush offline deletes safely without overwriting earlier iterations
   try {
     const rawDeletes = localStorage.getItem(OFFLINE_DELETED_QUEUE_KEY);
     const deleteList: string[] = rawDeletes ? JSON.parse(rawDeletes) : [];
-    const activeUserRaw = localStorage.getItem('hk_active_user');
-    const activeUid = activeUserRaw ? JSON.parse(activeUserRaw)?.id || 'nandini' : 'nandini';
-    for (const delId of deleteList) {
-      try {
-        const res = await fetch(apiUrl(`/api/transactions?id=${delId}&userId=${activeUid}`), { method: 'DELETE' });
-        if (res.ok) {
-          const updatedDeletes = deleteList.filter(id => id !== delId);
-          localStorage.setItem(OFFLINE_DELETED_QUEUE_KEY, JSON.stringify(updatedDeletes));
+    if (deleteList.length > 0) {
+      const activeUserRaw = localStorage.getItem('hk_active_user');
+      const activeUid = activeUserRaw ? JSON.parse(activeUserRaw)?.id || 'nandini' : 'nandini';
+      const remainingDeletes: string[] = [];
+      for (const delId of deleteList) {
+        try {
+          const res = await fetch(apiUrl(`/api/transactions?id=${delId}&userId=${activeUid}`), { method: 'DELETE' });
+          if (!res.ok) {
+            remainingDeletes.push(delId);
+          }
+        } catch {
+          remainingDeletes.push(delId);
         }
-      } catch {}
+      }
+      localStorage.setItem(OFFLINE_DELETED_QUEUE_KEY, JSON.stringify(remainingDeletes));
     }
   } catch {}
 

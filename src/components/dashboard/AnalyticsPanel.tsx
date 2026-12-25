@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Transaction } from '../../types/finance';
-import { formatGlobalDate } from '../../utils/dateUtils';
+import { formatGlobalDate, getLocalISODate, parseSafeAmount } from '../../utils/dateUtils';
 import { CategoryIcon } from '../common/CategoryIcon';
 import { 
   Calendar, 
@@ -20,7 +20,7 @@ interface Props {
 export const AnalyticsPanel: React.FC<Props> = ({ transactions }) => {
   const finalized = transactions.filter(t => !t.isPending);
 
-  const [dateFilter, setDateFilter] = useState<'all' | '7days' | 'month'>('all');
+  const [dateFilter, setDateFilter] = useState<'all' | '7days' | 'month'>('month');
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
   
   // Track expanded dates in accordion view
@@ -30,35 +30,39 @@ export const AnalyticsPanel: React.FC<Props> = ({ transactions }) => {
     setExpandedDates(prev => ({ ...prev, [date]: !prev[date] }));
   };
 
-  // Group transactions by date string YYYY-MM-DD
+  // Group transactions by date string YYYY-MM-DD (local IST safe)
   const groupTransactionsByDate = () => {
-    const map: Record<string, { total: number; items: Transaction[] }> = {};
+    const map: Record<string, { total: number; income: number; items: Transaction[] }> = {};
 
     let list = finalized;
     const now = new Date();
+    const todayIso = getLocalISODate(now);
 
     if (dateFilter === '7days') {
-      const sevenDaysAgo = new Date();
-      sevenDaysAgo.setDate(now.getDate() - 7);
+      const sevenDaysAgo = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6);
+      const minIso = getLocalISODate(sevenDaysAgo);
       list = finalized.filter(t => {
-        if (!t.date) return false;
-        return new Date(t.date) >= sevenDaysAgo;
+        const dStr = t.date ? t.date.split('T')[0] : getLocalISODate(new Date(t.timestamp || Date.now()));
+        return dStr >= minIso && dStr <= todayIso;
       });
     } else if (dateFilter === 'month') {
-      const firstDay = new Date(now.getFullYear(), now.getMonth(), 1);
+      const monthPrefix = todayIso.slice(0, 7);
       list = finalized.filter(t => {
-        if (!t.date) return false;
-        return new Date(t.date) >= firstDay;
+        const dStr = t.date ? t.date.split('T')[0] : getLocalISODate(new Date(t.timestamp || Date.now()));
+        return dStr.startsWith(monthPrefix);
       });
     }
 
     list.forEach(t => {
-      const d = t.date || new Date(t.timestamp).toISOString().split('T')[0];
+      const d = t.date ? t.date.split('T')[0] : getLocalISODate(new Date(t.timestamp || Date.now()));
       if (!map[d]) {
-        map[d] = { total: 0, items: [] };
+        map[d] = { total: 0, income: 0, items: [] };
       }
-      if (t.type === 'expense' || t.type === 'lent') {
-        map[d].total += Number(t.amount || 0);
+      const amt = parseSafeAmount(t.amount);
+      if (t.type === 'expense') {
+        map[d].total += amt;
+      } else if (t.type === 'income') {
+        map[d].income += amt;
       }
       map[d].items.push(t);
     });
@@ -72,6 +76,7 @@ export const AnalyticsPanel: React.FC<Props> = ({ transactions }) => {
 
   // Overall totals for selected filter
   const totalExpense = Object.values(dateMap).reduce((sum, d) => sum + d.total, 0);
+  const totalIncome = Object.values(dateMap).reduce((sum, d) => sum + d.income, 0);
   const totalItemsCount = Object.values(dateMap).reduce((sum, d) => sum + d.items.length, 0);
 
   // Find peak expense date
@@ -130,37 +135,35 @@ export const AnalyticsPanel: React.FC<Props> = ({ transactions }) => {
         </div>
       </div>
 
-      {/* Mota Mota Hisaab Standardized Mini Stats Cards (Unbolded & Uniform Color) */}
+      {/* Summary Mini Stats Cards */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
         <div className="bg-white p-3 rounded-2xl border border-[#E2E8E0] shadow-2xs space-y-1">
-          <span className="text-[10px] text-gray-500 font-medium uppercase tracking-wider block">Total Spent (Period)</span>
-          <span className="text-xs sm:text-sm font-semibold text-slate-900 block">
+          <span className="text-[10px] text-gray-500 font-medium uppercase tracking-wider block">Total Income</span>
+          <span className="text-xs sm:text-sm font-extrabold text-emerald-700 block">
+            ₹{totalIncome.toLocaleString('en-IN')}
+          </span>
+        </div>
+
+        <div className="bg-white p-3 rounded-2xl border border-[#E2E8E0] shadow-2xs space-y-1">
+          <span className="text-[10px] text-gray-500 font-medium uppercase tracking-wider block">Total Spent</span>
+          <span className="text-xs sm:text-sm font-extrabold text-rose-600 block">
             ₹{totalExpense.toLocaleString('en-IN')}
           </span>
         </div>
 
         <div className="bg-white p-3 rounded-2xl border border-[#E2E8E0] shadow-2xs space-y-1">
-          <span className="text-[10px] text-gray-500 font-medium uppercase tracking-wider block">Total Items Purchased</span>
+          <span className="text-[10px] text-gray-500 font-medium uppercase tracking-wider block">Net Operating</span>
+          <span className={`text-xs sm:text-sm font-extrabold block ${totalIncome - totalExpense >= 0 ? 'text-[#0D2E14]' : 'text-rose-600'}`}>
+            {totalIncome - totalExpense >= 0 ? '+' : '-'}₹{Math.abs(totalIncome - totalExpense).toLocaleString('en-IN')}
+          </span>
+        </div>
+
+        <div className="bg-white p-3 rounded-2xl border border-[#E2E8E0] shadow-2xs space-y-1">
+          <span className="text-[10px] text-gray-500 font-medium uppercase tracking-wider block">Recorded Entries</span>
           <div className="flex items-center gap-1">
             <Package className="w-3.5 h-3.5 text-slate-700" />
-            <span className="text-xs sm:text-sm font-semibold text-slate-900">{totalItemsCount} items</span>
+            <span className="text-xs sm:text-sm font-extrabold text-slate-900">{totalItemsCount} entries</span>
           </div>
-        </div>
-
-        <div className="bg-white p-3 rounded-2xl border border-[#E2E8E0] shadow-2xs space-y-1">
-          <span className="text-[10px] text-gray-500 font-medium uppercase tracking-wider block">Highest Expense Day</span>
-          <span className="text-xs sm:text-sm font-semibold text-slate-900 block truncate">
-            {peakAmount > 0 ? `₹${peakAmount.toLocaleString('en-IN')} (${formatGlobalDate(peakDate)})` : 'N/A'}
-          </span>
-        </div>
-
-        <div className="bg-white p-3 rounded-2xl border border-[#E2E8E0] shadow-2xs space-y-1">
-          <span className="text-[10px] text-gray-500 font-medium uppercase tracking-wider block">Average Spend / Day</span>
-          <span className="text-xs sm:text-sm font-semibold text-slate-900 block">
-            {sortedDates.length > 0
-              ? `₹${Math.round(totalExpense / sortedDates.length).toLocaleString('en-IN')}`
-              : '₹0'}
-          </span>
         </div>
       </div>
 

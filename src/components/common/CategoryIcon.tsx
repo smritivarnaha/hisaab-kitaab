@@ -11,7 +11,11 @@ import {
   TrendingUp, 
   Briefcase, 
   ArrowLeftRight,
-  IndianRupee
+  IndianRupee,
+  Cpu,
+  Globe,
+  Gift,
+  Film
 } from 'lucide-react';
 
 interface Props {
@@ -59,6 +63,11 @@ export const CategoryIcon: React.FC<Props> = ({ category, size = 'md' }) => {
           icon: <Sparkles className={iconSizes} />,
           bg: 'bg-purple-100 text-purple-900 border-purple-200'
         };
+      case 'Entertainment':
+        return {
+          icon: <Film className={iconSizes} />,
+          bg: 'bg-pink-100 text-pink-900 border-pink-200'
+        };
       case 'Travel':
         return {
           icon: <Navigation className={iconSizes} />,
@@ -78,6 +87,21 @@ export const CategoryIcon: React.FC<Props> = ({ category, size = 'md' }) => {
         return {
           icon: <Briefcase className={iconSizes} />,
           bg: 'bg-[#93E044] text-[#0D2E14] border-[#84D137]'
+        };
+      case 'Software & AI Tools':
+        return {
+          icon: <Cpu className={iconSizes} />,
+          bg: 'bg-indigo-100 text-indigo-900 border-indigo-200'
+        };
+      case 'Client Services / SEO':
+        return {
+          icon: <Globe className={iconSizes} />,
+          bg: 'bg-teal-100 text-teal-900 border-teal-200'
+        };
+      case 'Family & Gifts':
+        return {
+          icon: <Gift className={iconSizes} />,
+          bg: 'bg-amber-100 text-amber-900 border-amber-200'
         };
       case 'Transfer/Settlement':
         return {

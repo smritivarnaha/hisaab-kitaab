@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { Transaction } from '../../types/finance';
 import { useFinance } from '../../context/FinanceContext';
 import { speechService } from '../../services/voice/speechRecognition';
+import { autocorrectTitleSpelling, parseCategory } from '../../services/ai/parser';
 import { formatGlobalDate } from '../../utils/dateUtils';
 import { CheckCircle2, Clock, Mic, Send, Sparkles, Check, Edit2, Trash2 } from 'lucide-react';
 import { TransactionEditModal } from '../common/TransactionEditModal';
@@ -23,11 +24,10 @@ export const DailyReconciliationCard: React.FC<Props> = ({ transactions }) => {
     };
   }, []);
 
-  // Find ALL pending transactions missing specific reasons/notes
+  // Find ONLY genuinely incomplete transactions missing a reason/title
   const pendingItems = transactions.filter(t => {
-    const title = (t.title || '').toLowerCase();
-    const note = (t.notes || '').toLowerCase();
-    return t.isPending || title.includes('reason missing') || note.includes('imported') || note.includes('sms') || !t.title;
+    const title = (t.title || '').trim().toLowerCase();
+    return t.isPending || !title || title.includes('reason missing');
   });
 
 
@@ -45,9 +45,12 @@ export const DailyReconciliationCard: React.FC<Props> = ({ transactions }) => {
 
   const handleResolveSingleRow = (id: string, reason: string) => {
     if (!reason.trim()) return;
+    const cleanTitle = autocorrectTitleSpelling(reason.trim());
+    const { category } = parseCategory(cleanTitle);
     updateTransaction(id, {
-      title: reason.trim(),
-      notes: reason.trim(),
+      title: cleanTitle,
+      shortDisplayTitle: cleanTitle,
+      category,
       confidenceScore: 99,
       isPending: false
     });
@@ -57,30 +60,37 @@ export const DailyReconciliationCard: React.FC<Props> = ({ transactions }) => {
   const processBatchScript = (scriptText: string) => {
     if (!scriptText.trim() || !pendingItems.length) return;
 
-    const lower = scriptText.toLowerCase();
+    // Split free-form script by comma / "and" / "aur" / numbered markers ("1st was petrol, 2nd was swiggy dinner")
+    const segments = scriptText
+      .split(/,|;|\n+|\b(?:and|aur|then)\b/i)
+      .map(s => s.trim())
+      .filter(Boolean);
 
-    // Parse script sequentially or by keywords
     const updatedList = pendingItems.map((item, idx) => {
       const newItem = { ...item };
-      const itemNumStr = `${idx + 1}`;
+      const itemNum = idx + 1;
+      const explicitRegex = new RegExp(`^(?:item\\s*#?${itemNum}|#?${itemNum}(?:st|nd|rd|th)?)\\s*(?:was|is|:|-)?\\s*(.+)$`, 'i');
 
-      // Check if user specifically referred to item number e.g. "1st petrol" or "item 1 petrol"
-      if (lower.includes(`${itemNumStr}st`) || lower.includes(`${itemNumStr}nd`) || lower.includes(`${itemNumStr}rd`) || lower.includes(`${itemNumStr}th`) || lower.includes(`item ${itemNumStr}`)) {
-        if (lower.includes('petrol') || lower.includes('fuel')) newItem.title = 'Petrol Refill';
-        else if (lower.includes('swiggy') || lower.includes('zomato') || lower.includes('dinner') || lower.includes('food')) newItem.title = 'Food & Dining';
-        else if (lower.includes('grocery') || lower.includes('blinkit') || lower.includes('milk')) newItem.title = 'Household Grocery';
-        else if (lower.includes('loan') || lower.includes('friend') || lower.includes('rahul')) newItem.title = 'Friend Transfer';
-      } else {
-        // Fallback sequential matching
-        if (idx === 0) {
-          if (lower.includes('petrol') || lower.includes('fuel')) newItem.title = 'Petrol Refill';
-          else if (lower.includes('swiggy') || lower.includes('zomato') || lower.includes('food') || lower.includes('dinner')) newItem.title = 'Food & Dining';
-          else if (lower.includes('grocery') || lower.includes('blinkit')) newItem.title = 'Household Grocery';
+      let matchedReason = '';
+      for (const seg of segments) {
+        const m = seg.match(explicitRegex);
+        if (m && m[1]?.trim()) {
+          matchedReason = m[1].trim();
+          break;
         }
       }
+      if (!matchedReason && segments[idx]) {
+        matchedReason = segments[idx]
+          .replace(/^(?:item\s*#?\d+|#?\d+(?:st|nd|rd|th)?)\s*(?:was|is|:|-)?\s*/i, '')
+          .trim();
+      }
 
-      if (newItem.title !== 'Reason Missing') {
-        newItem.notes = newItem.title;
+      if (matchedReason) {
+        const cleanTitle = autocorrectTitleSpelling(matchedReason);
+        const { category } = parseCategory(cleanTitle);
+        newItem.title = cleanTitle;
+        newItem.shortDisplayTitle = cleanTitle;
+        newItem.category = category;
         newItem.isPending = false;
       }
       return newItem;

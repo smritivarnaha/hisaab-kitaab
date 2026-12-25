@@ -1,4 +1,4 @@
-import { Transaction, AIMemoryMap, ChatMessage } from '../../types/finance';
+import { Transaction, AIMemoryMap, ChatMessage, CATEGORIES_LIST } from '../../types/finance';
 import { isValidGeminiKey } from '../../utils/aiKeys';
 import { apiUrl } from '../../utils/apiUrl';
 
@@ -60,7 +60,8 @@ export async function processWithGeminiAgent(
   audioBlob?: Blob,
   chatMessages: ChatMessage[] = [],
   customAIPrompt?: string,
-  userId?: string
+  userId?: string,
+  extraLedgerContext?: string
 ): Promise<GeminiAgentResponse | null> {
   const envKey = ((import.meta as any).env?.VITE_GEMINI_API_KEY || '').trim();
   const activeKey = isValidGeminiKey(apiKey)
@@ -69,29 +70,39 @@ export async function processWithGeminiAgent(
       ? envKey
       : '';
 
-  const recentTransactionsSummary = transactions.slice(0, 20).map(t => ({
+  const totalIncome = transactions.filter(t => t.type === 'income').reduce((s, t) => s + Number(t.amount || 0), 0);
+  const totalExpense = transactions.filter(t => t.type === 'expense').reduce((s, t) => s + Number(t.amount || 0), 0);
+  const totalLent = transactions.filter(t => t.type === 'lent').reduce((s, t) => s + Number(t.amount || 0), 0);
+  const totalBorrowed = transactions.filter(t => t.type === 'borrowed').reduce((s, t) => s + Number(t.amount || 0), 0);
+
+  // Pass full ledger history (up to 300 rows) so queries across all months & clients are 100% accurate
+  const fullTransactionsSummary = transactions.slice(0, 300).map(t => ({
     id: t.id,
-    amount: t.amount,
+    date: t.date,
     title: t.title,
-    category: t.category,
+    amount: t.amount,
     type: t.type,
-    paymentMethod: t.paymentMethod,
+    category: t.category,
+    enteredBy: t.enteredBy,
     person: t.person,
-    date: t.date
+    notes: t.notes
   }));
 
   const systemPrompt = `
 You are Hisaab Kitab AI - an autonomous, highly intelligent voice finance agent & accountant for India.
 You manage money ledgers, parse user inputs in English, Hindi, and Hinglish, execute ledger operations (create, delete, edit), and answer complex accounting queries.
+Valid Categories: ${CATEGORIES_LIST.join(', ')}.
 
 ${customAIPrompt ? 'CUSTOM OWNER INSTRUCTIONS (follow these with highest priority):\n' + customAIPrompt + '\n' : ''}
+${extraLedgerContext ? 'EXACT PRE-COMPUTED LEDGER & SETTLEMENT TOTALS:\n' + extraLedgerContext + '\n' : ''}
+• Pre-computed Totals across all ${transactions.length} entries: Income = ₹${totalIncome.toLocaleString('en-IN')}, Expense = ₹${totalExpense.toLocaleString('en-IN')}, Lent = ₹${totalLent.toLocaleString('en-IN')}, Borrowed = ₹${totalBorrowed.toLocaleString('en-IN')}.
 ${audioBlob ? 'The user has sent a voice note containing their command. Listen to it and process it directly.' : ''}
 
-USER'S CURRENT LEDGER TRANSACTIONS (${transactions.length} total):
-${JSON.stringify(recentTransactionsSummary, null, 2)}
+USER'S FULL LEDGER TRANSACTIONS (${transactions.length} total):
+${JSON.stringify(fullTransactionsSummary)}
 
 USER'S LEARNED MEMORY & PREFERENCES:
-${JSON.stringify(memory, null, 2)}
+${JSON.stringify(memory)}
 
 CONVERSATION HISTORY (recent messages for context):
 ${chatMessages.slice(-20).map(m => `${m.sender === 'user' ? 'User' : 'Assistant'}: ${m.text}`).join('\n')}
@@ -180,22 +191,25 @@ CRITICAL RULES:
 
     let data: any = null;
     if (activeKey) {
-      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=${activeKey}`;
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{ role: 'user', parts }],
-          generationConfig: {
-            temperature: 0.1,
-            responseMimeType: 'application/json',
-            thinkingConfig: { thinkingLevel: 'LOW' }
-          }
-        })
-      });
-      if (res.ok) {
-        data = await res.json();
-      }
+      try {
+        const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=${activeKey}`;
+        const res = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: typeof AbortSignal !== 'undefined' && (AbortSignal as any).timeout ? (AbortSignal as any).timeout(18000) : undefined,
+          body: JSON.stringify({
+            contents: [{ role: 'user', parts }],
+            generationConfig: {
+              temperature: 0.1,
+              responseMimeType: 'application/json',
+              thinkingConfig: { thinkingLevel: 'LOW' }
+            }
+          })
+        });
+        if (res.ok) {
+          data = await res.json();
+        }
+      } catch {}
     }
 
     // Automatic backend fallback (uses default project key configured on server)
@@ -203,6 +217,7 @@ CRITICAL RULES:
       const proxyRes = await fetch(apiUrl('/api/gemini-agent'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: typeof AbortSignal !== 'undefined' && (AbortSignal as any).timeout ? (AbortSignal as any).timeout(18000) : undefined,
         body: JSON.stringify({
           userId: userId || 'praveen',
           apiKey: activeKey || undefined,

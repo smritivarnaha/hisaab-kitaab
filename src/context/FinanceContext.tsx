@@ -203,15 +203,16 @@ const deleteTransactionFromDb = async (id: string, userId: string) => {
   }
 };
 
+const CHAT_RETENTION_MS = 7 * 24 * 60 * 60 * 1000; // Keep 7 days of chat history
+
 const fetchMessagesFromDb = async (userId: string): Promise<ChatMessage[] | null> => {
   try {
-    const startOfToday = getStartOfTodayTimestamp();
-    const res = await fetch(apiUrl(`/api/messages?userId=${userId}&since=${startOfToday}&_t=${Date.now()}`), { cache: 'no-store' });
+    const minTs = Date.now() - CHAT_RETENTION_MS;
+    const res = await fetch(apiUrl(`/api/messages?userId=${userId}&since=${minTs}&_t=${Date.now()}`), { cache: 'no-store' });
     if (!res.ok) return null;
     const rows = await res.json();
     if (!Array.isArray(rows)) return null;
-    const todayRows = rows.filter((r: any) => Number(r.timestamp) >= startOfToday);
-    return todayRows;
+    return rows.filter((r: any) => Number(r.timestamp) >= minTs);
   } catch { return null; }
 };
 
@@ -291,9 +292,9 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const cached = localStorage.getItem(`hk_cached_msgs_${uid}`);
       if (!cached) return [];
       const parsed: ChatMessage[] = JSON.parse(cached);
-      const startOfToday = getStartOfTodayTimestamp();
+      const minTs = Date.now() - CHAT_RETENTION_MS;
       return parsed.filter(
-        m => Number(m.timestamp) >= startOfToday && m.id !== 'msg_welcome' && m.id !== 'welcome_business_msg'
+        m => Number(m.timestamp) >= minTs && m.id !== 'msg_welcome' && m.id !== 'welcome_business_msg'
       );
     } catch {
       return [];
@@ -382,32 +383,36 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const mergeDbMessages = useCallback((prev: ChatMessage[], dbMsgs: ChatMessage[], uid: string): ChatMessage[] => {
     const now = Date.now();
-    const startOfToday = getStartOfTodayTimestamp();
+    const minTs = now - CHAT_RETENTION_MS;
     const OVERRIDE_TTL = 20000;
 
     localMsgOverridesRef.current.forEach((v, k) => {
       if (now - v.updatedAt > OVERRIDE_TTL) localMsgOverridesRef.current.delete(k);
     });
 
-    const todayDbMsgs = dbMsgs.filter(
+    const recentDbMsgs = dbMsgs.filter(
       m =>
-        Number(m.timestamp) >= startOfToday &&
+        Number(m.timestamp) >= minTs &&
         m.id !== 'msg_welcome' &&
         m.id !== 'welcome_business_msg' &&
         (!(m as any).userId || (m as any).userId === uid)
     );
 
     const prevMap = new Map(prev.map(m => [m.id, m]));
-    const merged = todayDbMsgs.map(dbMsg => {
+    const merged = recentDbMsgs.map(dbMsg => {
       const override = localMsgOverridesRef.current.get(dbMsg.id);
       if (override) return override.msg;
       const existing = prevMap.get(dbMsg.id);
-      return {
-        ...dbMsg,
-        pendingReviewItems: existing?.pendingReviewItems ?? (dbMsg as any).pendingReviewItems,
-        actionSummary: existing?.actionSummary ?? (dbMsg as any).actionSummary,
-        clarification: existing?.clarification ?? (dbMsg as any).clarification
-      };
+      if (existing) {
+        // Respect intentionally cleared pendingReviewItems (undefined) so discarded drafts NEVER resurrect!
+        return {
+          ...dbMsg,
+          pendingReviewItems: existing.pendingReviewItems,
+          actionSummary: existing.actionSummary ?? (dbMsg as any).actionSummary,
+          clarification: existing.clarification ?? (dbMsg as any).clarification
+        };
+      }
+      return dbMsg;
     });
 
     const dbMsgIds = new Set(merged.map(m => m.id));
@@ -419,7 +424,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
         !dbMsgIds.has(m.id) &&
         m.id !== 'msg_welcome' &&
         m.id !== 'welcome_business_msg' &&
-        Number(m.timestamp) >= startOfToday &&
+        Number(m.timestamp) >= minTs &&
         (!(m as any).userId || (m as any).userId === uid)
       ) {
         localUnsynced.push(m);
@@ -684,11 +689,11 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const cachedMsgs = localStorage.getItem(`hk_cached_msgs_${uid}`);
       if (cachedMsgs) {
         const parsed: ChatMessage[] = JSON.parse(cachedMsgs);
-        const startOfToday = getStartOfTodayTimestamp();
+        const minTs = Date.now() - CHAT_RETENTION_MS;
         setChatMessages(
           parsed.filter(
             m =>
-              Number(m.timestamp) >= startOfToday &&
+              Number(m.timestamp) >= minTs &&
               m.id !== 'msg_welcome' &&
               m.id !== 'welcome_business_msg' &&
               (!m.userId || m.userId === uid)
@@ -1237,7 +1242,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     // ── FAST PATH (0ms INSTANT): Local transaction parser for any entry with numbers (including comma-formatted or Hindi digits/words) ──
     if (!audioBlob && !isConversationalQuery && /\d+/.test(normalizedForCheck)) {
-      const parsedItems: Transaction[] = parseMultiInput(normalizedForCheck, aiMemory).map((tx, idx) => ({
+      const parsedItems: Transaction[] = parseMultiInput(normalizedForCheck, aiMemory, accountMode).map((tx, idx) => ({
         ...tx,
         id: `tx_${nowTs}_${idx}_${Math.random().toString(36).substring(2, 7)}`,
         timestamp: nowTs + idx,
@@ -1359,9 +1364,14 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
         const customPrompt = settings.customAIPrompt?.trim() || undefined;
         const recentChatMessages = chatMessages.filter(m => accountMode === 'business' ? m.mode === 'business' : m.mode !== 'business');
 
+        const extraContext =
+          accountMode === 'business'
+            ? `Active Ledger: BUSINESS 50/50 PARTNERSHIP (Praveen & Sarthak). Live 50/50 Settlement: ${businessSettlement.settlementText} (Praveen Income: ₹${businessSettlement.praveenIncome.toLocaleString('en-IN')}, Sarthak Income: ₹${businessSettlement.sarthakIncome.toLocaleString('en-IN')}, Praveen Expense: ₹${businessSettlement.praveenExpense.toLocaleString('en-IN')}, Sarthak Expense: ₹${businessSettlement.sarthakExpense.toLocaleString('en-IN')}, Praveen Direct Lent: ₹${businessSettlement.praveenDirectGiven.toLocaleString('en-IN')}, Sarthak Direct Lent: ₹${businessSettlement.sarthakDirectGiven.toLocaleString('en-IN')}).`
+            : `Active Ledger: PERSONAL (${effectiveSender}).`;
+
         const agentRes = useOpenAI
           ? await processWithOpenAIAgent(text, modeFilteredTx, aiMemory, activeOpenAIKey, audioBlob, [...recentChatMessages, userMsg])
-          : await processWithGeminiAgent(text, modeFilteredTx, aiMemory, validGeminiKey, audioBlob, [...recentChatMessages, userMsg], customPrompt, activeUserId);
+          : await processWithGeminiAgent(text, modeFilteredTx, aiMemory, validGeminiKey, audioBlob, [...recentChatMessages, userMsg], customPrompt, activeUserId, extraContext);
 
         const isConnectionError = 
           agentRes?.responseText?.includes('Connection Error') || 
@@ -1373,7 +1383,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
           // Only fall back to local extraction if the LLM explicitly intended CREATE_TRANSACTIONS
           if (!createdItems.length && agentRes.action === 'CREATE_TRANSACTIONS' && /\d+/.test(normalizedForCheck)) {
-            const fallbackExtracted: Transaction[] = parseMultiInput(normalizedForCheck, aiMemory).map((tx, idx) => ({
+            const fallbackExtracted: Transaction[] = parseMultiInput(normalizedForCheck, aiMemory, accountMode).map((tx, idx) => ({
               ...tx,
               id: `tx_${Date.now()}_${idx}_${Math.random().toString(36).substring(2, 7)}`,
               isPending: true,
@@ -1418,16 +1428,51 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       setIsProcessingAI(false);
     }
 
-    // ── Instant Local Conversational / Fallback Response (0ms) ──
-    let responseText = `I couldn't detect an amount in your input. Try saying e.g. *"Petrol 2200"* or *"Spent 23 for Nandini"*`;
+    // ── Instant Local Conversational / Offline Fallback Response (0ms) ──
+    const modeTx = transactions.filter(
+      t => !t.isPending && (accountMode === 'business' ? t.mode === 'business' : t.mode !== 'business')
+    );
+    let responseText = `I couldn't detect an amount in your input. Try saying e.g. **"Medisyn SEO 40,000"** or **"Petrol 2,200"**!`;
 
-    if (/hello|hi|namaste|hey|who are you/i.test(lower)) {
-      responseText = `Namaste! 🙏 I am your Funds Log Accountant. You can dictate expenses like *"Spent 500 for Grocery"* or ask me about your balances!`;
-    } else if (/total|spent|summary|balance|expenses|income/i.test(lower)) {
-      const modeTx = transactions.filter(t => !t.isPending && (accountMode === 'business' ? t.mode === 'business' : t.mode !== 'business'));
-      const totalSpent = modeTx.filter(t => t.type === 'expense' || t.type === 'lent').reduce((sum, t) => sum + Number(t.amount || 0), 0);
-      const totalInc = modeTx.filter(t => t.type === 'income').reduce((sum, t) => sum + Number(t.amount || 0), 0);
-      responseText = `📊 **Funds Log Summary**:\n• Total Income: **₹${totalInc.toLocaleString('en-IN')}**\n• Total Spent: **₹${totalSpent.toLocaleString('en-IN')}**\n• Total Recorded Entries: **${modeTx.length}**`;
+    if (/hello|hi|namaste|hey|who are you|help/i.test(lower)) {
+      responseText = `Namaste **${effectiveSender}**! 🙏 You can log entries like **"Petrol 2,200 aur Chai 60"** or **"Medisyn SEO 40,000"**, or ask me any summary or balance question.`;
+    } else if (accountMode === 'business' && /\b(settlement|hisaab|hisab|partner|owes|split)\b/i.test(lower)) {
+      responseText = `### 🤝 50/50 Business Settlement\n- **Status:** ${businessSettlement.settlementText}\n- **Total Business Income:** ₹${businessSettlement.totalIncome.toLocaleString('en-IN')}\n- **Total Business Expenses:** ₹${businessSettlement.totalExpense.toLocaleString('en-IN')}\n- **Net Profit:** ₹${businessSettlement.netProfit.toLocaleString('en-IN')}`;
+    } else if (/\b(delete last|undo last|remove last|undo)\b/i.test(lower) && modeTx.length > 0) {
+      const latestOwn = modeTx.find(t => !t.userId || t.userId === activeUserId);
+      if (latestOwn) {
+        deleteTransaction(latestOwn.id);
+        responseText = `🗑️ Deleted your last entry: **${latestOwn.title}** (**₹${parseSafeAmount(latestOwn.amount).toLocaleString('en-IN')}**).`;
+      } else {
+        responseText = `Only entries created by **${effectiveSender}** can be deleted.`;
+      }
+    } else if (/total|spent|summary|balance|expenses|income|revenue|kitna|show|find|search/i.test(lower)) {
+      const keyword = lower
+        .replace(
+          /\b(what|is|the|our|my|total|spent|spend|summary|balance|expenses?|income|revenue|kitna|hua|aaya|hai|for|on|from|in|of|show|find|search|batao|all|time)\b/gi,
+          ' '
+        )
+        .replace(/[?.,!]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+
+      const matchedTx =
+        keyword.length >= 2
+          ? modeTx.filter(
+              t =>
+                (t.title || '').toLowerCase().includes(keyword) ||
+                (t.category || '').toLowerCase().includes(keyword) ||
+                (t.enteredBy || '').toLowerCase().includes(keyword) ||
+                (t.notes || '').toLowerCase().includes(keyword)
+            )
+          : modeTx;
+
+      const targetList = matchedTx.length > 0 ? matchedTx : modeTx;
+      const label = matchedTx.length > 0 && keyword.length >= 2 ? `"${keyword}"` : accountMode === 'business' ? 'Business' : 'Personal';
+      const totalSpent = targetList.filter(t => t.type === 'expense').reduce((sum, t) => sum + parseSafeAmount(t.amount), 0);
+      const totalInc = targetList.filter(t => t.type === 'income').reduce((sum, t) => sum + parseSafeAmount(t.amount), 0);
+      const totalLent = targetList.filter(t => t.type === 'lent').reduce((sum, t) => sum + parseSafeAmount(t.amount), 0);
+      responseText = `### 📊 ${label} Summary (${targetList.length} entries)\n- **Total Income:** ₹${totalInc.toLocaleString('en-IN')}\n- **Total Expenses:** ₹${totalSpent.toLocaleString('en-IN')}${totalLent > 0 ? `\n- **Direct Transfers (Lent):** ₹${totalLent.toLocaleString('en-IN')}` : ''}\n- **Net Operating:** ₹${(totalInc - totalSpent).toLocaleString('en-IN')}`;
     }
 
     const aiMsg: ChatMessage = {

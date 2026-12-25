@@ -3,15 +3,15 @@ import { useFinance } from '../../context/FinanceContext';
 import { ChatMessageItem } from './ChatMessageItem';
 import { transcribeWithWhisper } from '../../services/ai/openai';
 import { speechService } from '../../services/voice/speechRecognition';
-import { Mic, Square, Send, Camera, Sparkles, Loader2 } from 'lucide-react';
+import { Mic, Square, Send, Camera, FileSpreadsheet, Sparkles, Loader2 } from 'lucide-react';
 
 interface Props {
   onOpenOCR: () => void;
   onOpenImport: () => void;
 }
 
-export const ChatContainer: React.FC<Props> = ({ onOpenOCR }) => {
-  const { chatMessages, settings, isProcessingAI, processUserInputText } = useFinance();
+export const ChatContainer: React.FC<Props> = ({ onOpenOCR, onOpenImport }) => {
+  const { chatMessages, settings, isProcessingAI, processUserInputText, accountMode } = useFinance();
   const [inputText, setInputText] = useState('');
   const [isListening, setIsListening] = useState(false);
   const [isTranscribing, setIsTranscribing] = useState(false);
@@ -185,6 +185,37 @@ export const ChatContainer: React.FC<Props> = ({ onOpenOCR }) => {
       {/* Messages Feed Container */}
       <div className="flex-1 min-h-0 overflow-y-auto px-3.5 sm:px-4 pt-3 pb-4 no-scrollbar">
         <div className="max-w-3xl mx-auto w-full">
+          {chatMessages.length === 0 && !isProcessingAI && (
+            <div className="my-6 p-4 bg-white border border-[#E2E8E0] rounded-3xl shadow-2xs space-y-3 text-center">
+              <div className="w-10 h-10 rounded-2xl bg-[#0D2E14] text-[#93E044] mx-auto flex items-center justify-center shadow-2xs">
+                <Sparkles className="w-5 h-5" />
+              </div>
+              <div>
+                <h4 className="text-xs sm:text-sm font-extrabold text-[#0D2E14]">
+                  {accountMode === 'business' ? 'Business 50/50 AI Accountant' : 'Personal AI Accountant'}
+                </h4>
+                <p className="text-[11px] text-gray-500 font-medium mt-0.5">
+                  Type or tap Mic to log entries, scan receipts, or ask any balance question.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center justify-center gap-1.5 pt-1">
+                {(accountMode === 'business'
+                  ? ['Medisyn SEO 40,000', 'Claude Team 1,200', 'This month business summary']
+                  : ['Petrol 2,200 aur Chai 60', 'Grocery 850', 'This month summary']
+                ).map(sample => (
+                  <button
+                    key={sample}
+                    type="button"
+                    onClick={() => setInputText(sample)}
+                    className="px-2.5 py-1 rounded-full bg-[#F3F5F1] hover:bg-[#E4ECE2] border border-[#E2E8E0] text-[11px] font-bold text-[#0D2E14] transition-colors cursor-pointer"
+                  >
+                    "{sample}"
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
           {chatMessages.map(msg => (
             <ChatMessageItem key={msg.id} message={msg} />
           ))}
@@ -255,15 +286,23 @@ export const ChatContainer: React.FC<Props> = ({ onOpenOCR }) => {
             </div>
           )}
 
-          <form onSubmit={handleSubmit} className="flex items-center gap-2">
-            {/* Attachment/OCR Actions on Left */}
+          <form onSubmit={handleSubmit} className="flex items-center gap-1.5">
+            {/* Attachment/OCR + CSV Statement Import Actions on Left */}
             <button
               type="button"
               onClick={onOpenOCR}
-              title="Scan Receipt OCR"
-              className="p-2 rounded-full bg-[#F3F5F1] hover:bg-gray-200 text-[#0D2E14] transition-colors shadow-2xs flex-shrink-0"
+              title="Scan Receipt or UPI Screenshot"
+              className="p-2 rounded-full bg-[#F3F5F1] hover:bg-gray-200 text-[#0D2E14] transition-colors shadow-2xs flex-shrink-0 cursor-pointer"
             >
               <Camera className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={onOpenImport}
+              title="Import Bank CSV Statement"
+              className="p-2 rounded-full bg-[#F3F5F1] hover:bg-gray-200 text-[#0D2E14] transition-colors shadow-2xs flex-shrink-0 cursor-pointer"
+            >
+              <FileSpreadsheet className="w-4 h-4" />
             </button>
 
             {/* Input Box with Inside-Right Controls (Mic + Send) */}

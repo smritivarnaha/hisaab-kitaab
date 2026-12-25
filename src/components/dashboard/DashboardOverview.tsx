@@ -2,7 +2,6 @@ import React, { useState } from 'react';
 import { Transaction, isBusinessPartner } from '../../types/finance';
 import { useFinance } from '../../context/FinanceContext';
 import { DebtLentLedger } from './DebtLentLedger';
-import { InsightsCard } from './InsightsCard';
 import { DailyReconciliationCard } from './DailyReconciliationCard';
 import { BusinessPartnerSummaryCard } from './BusinessPartnerSummaryCard';
 import { CategoryIcon } from '../common/CategoryIcon';
@@ -531,7 +530,7 @@ export const DashboardOverview: React.FC = () => {
               </div>
             </div>
           ) : (
-            <AnalyticsPanel transactions={periodFilteredTransactions} />
+            <AnalyticsPanel transactions={finalizedTransactions} />
           )}
         </div>
 

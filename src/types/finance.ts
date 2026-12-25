@@ -13,6 +13,9 @@ export type Category =
   | 'Healthcare' 
   | 'Investments' 
   | 'Salary' 
+  | 'Software & AI Tools'
+  | 'Client Services / SEO'
+  | 'Family & Gifts'
   | 'Transfer/Settlement' 
   | 'Others';
 
@@ -27,6 +30,9 @@ export const CATEGORIES_LIST: Category[] = [
   'Healthcare',
   'Investments',
   'Salary',
+  'Software & AI Tools',
+  'Client Services / SEO',
+  'Family & Gifts',
   'Transfer/Settlement',
   'Others'
 ];

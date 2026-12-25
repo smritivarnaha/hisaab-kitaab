@@ -23,7 +23,6 @@ export const BusinessPartnerSummaryCard: React.FC<Props> = ({
   onPeriodChange
 }) => {
   const { transactions, currentUser, dbStatus } = useFinance();
-  const isAdmin = currentUser?.id === 'praveen' || currentUser?.id === 'sarthak' || (currentUser?.name || '').toLowerCase().includes('praveen') || (currentUser?.name || '').toLowerCase().includes('sarthak');
   const [isIncomeOpen, setIsIncomeOpen] = useState(true);
   const [isExpenseOpen, setIsExpenseOpen] = useState(true);
   const [isDirectOpen, setIsDirectOpen] = useState(true);
@@ -46,7 +45,7 @@ export const BusinessPartnerSummaryCard: React.FC<Props> = ({
   };
 
   // Helper to compute partner balance components for a transaction slice
-  const calculatePartnerBalance = (txList: Transaction[], currentUserName?: string) => {
+  const calculatePartnerBalance = (txList: Transaction[]) => {
     let totalIncome = 0;
     let totalExpense = 0;
     let praveenIncome = 0;
@@ -58,7 +57,8 @@ export const BusinessPartnerSummaryCard: React.FC<Props> = ({
 
     txList.filter(t => !t.title?.startsWith('Settlement:')).forEach(t => {
       const amt = Number(t.amount || 0);
-      const isPraveen = (t.enteredBy || '').toLowerCase().includes('praveen') || (!t.enteredBy && currentUserName?.toLowerCase().includes('praveen'));
+      const actor = (t.enteredBy || t.userId || 'praveen').toLowerCase();
+      const isPraveen = actor.includes('praveen');
       
       if (t.type === 'income') {
         totalIncome += amt;
@@ -87,7 +87,8 @@ export const BusinessPartnerSummaryCard: React.FC<Props> = ({
     // 4. Direct Partner Transfers (Pure Loans):
     const netDirectLoanPtoS = sarthakDirectGiven - praveenDirectGiven;
     // 5. Final Net Balance (Positive = Praveen owes Sarthak, Negative = Sarthak owes Praveen):
-    const finalNetPtoS = Math.round(operatingNetPtoS + netDirectLoanPtoS);
+    const rawFinalNetPtoS = operatingNetPtoS + netDirectLoanPtoS;
+    const finalNetPtoS = Math.round(rawFinalNetPtoS);
 
     return {
       totalIncome,
@@ -103,6 +104,7 @@ export const BusinessPartnerSummaryCard: React.FC<Props> = ({
       expenseDeficitStoP,
       operatingNetPtoS,
       netDirectLoanPtoS,
+      rawFinalNetPtoS,
       finalNetPtoS
     };
   };
@@ -113,7 +115,9 @@ export const BusinessPartnerSummaryCard: React.FC<Props> = ({
     const now = new Date();
     const currentYear = now.getFullYear();
     const currentMonth = now.getMonth(); // 0-indexed
-    const todayStr = now.toISOString().split('T')[0];
+    const formatLocalYMD = (dt: Date) =>
+      `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+    const todayStr = formatLocalYMD(now);
 
     const getTDateInfo = (t: Transaction): { dateObj: Date; dateStr: string } => {
       if (t.date) {
@@ -129,7 +133,7 @@ export const BusinessPartnerSummaryCard: React.FC<Props> = ({
         }
       }
       const d = new Date(t.timestamp || t.date || Date.now());
-      return { dateObj: d, dateStr: d.toISOString().split('T')[0] };
+      return { dateObj: d, dateStr: formatLocalYMD(d) };
     };
 
     if (selectedPeriod === 'all') {
@@ -256,16 +260,16 @@ export const BusinessPartnerSummaryCard: React.FC<Props> = ({
 
   // Compute balance components for selected period
   const periodBalance = React.useMemo(() => {
-    return calculatePartnerBalance(periodFilteredTransactions, currentUser?.name);
-  }, [periodFilteredTransactions, currentUser]);
+    return calculatePartnerBalance(periodFilteredTransactions);
+  }, [periodFilteredTransactions]);
 
   // Compute balance components for prior carryover
   const priorBalance = React.useMemo(() => {
     if (selectedPeriod === 'all' || priorTransactions.length === 0) {
-      return { finalNetPtoS: 0 };
+      return { finalNetPtoS: 0, rawFinalNetPtoS: 0 };
     }
-    return calculatePartnerBalance(priorTransactions, currentUser?.name);
-  }, [priorTransactions, currentUser, selectedPeriod]);
+    return calculatePartnerBalance(priorTransactions);
+  }, [priorTransactions, selectedPeriod]);
 
   const {
     totalIncome,
@@ -281,11 +285,12 @@ export const BusinessPartnerSummaryCard: React.FC<Props> = ({
     expenseDeficitStoP,
     operatingNetPtoS,
     netDirectLoanPtoS,
+    rawFinalNetPtoS: periodRawNetPtoS,
     finalNetPtoS: periodNetPtoS
   } = periodBalance;
 
   const priorNetPtoS = priorBalance.finalNetPtoS;
-  const totalCumulativeNetPtoS = priorNetPtoS + periodNetPtoS;
+  const totalCumulativeNetPtoS = Math.round((priorBalance.rawFinalNetPtoS ?? 0) + periodRawNetPtoS);
   const finalNetPtoS = totalCumulativeNetPtoS;
 
   const praveenOwesSarthak = Math.max(0, totalCumulativeNetPtoS);
@@ -394,7 +399,7 @@ export const BusinessPartnerSummaryCard: React.FC<Props> = ({
               </button>
             </div>
 
-            <div className="pt-2.5 border-t border-gray-100">
+            <div className={`${isIncomeOpen ? 'block' : 'hidden'} md:block pt-2.5 border-t border-gray-100`}>
               <div className="flex items-center justify-between text-[11px] sm:text-xs text-gray-600 divide-x divide-gray-200 py-0.5">
                 {/* Left: Praveen */}
                 <div className="flex-1 pr-2 flex items-center justify-between min-w-0">
@@ -437,7 +442,7 @@ export const BusinessPartnerSummaryCard: React.FC<Props> = ({
               </button>
             </div>
 
-            <div className="pt-2.5 border-t border-gray-100">
+            <div className={`${isExpenseOpen ? 'block' : 'hidden'} md:block pt-2.5 border-t border-gray-100`}>
               <div className="flex items-center justify-between text-[11px] sm:text-xs text-gray-600 divide-x divide-gray-200 py-0.5">
                 {/* Left: Praveen */}
                 <div className="flex-1 pr-2 flex items-center justify-between min-w-0">
@@ -480,7 +485,7 @@ export const BusinessPartnerSummaryCard: React.FC<Props> = ({
               </button>
             </div>
 
-            <div className="pt-2.5 border-t border-gray-100">
+            <div className={`${isDirectOpen ? 'block' : 'hidden'} md:block pt-2.5 border-t border-gray-100`}>
               <div className="flex items-center justify-between text-[11px] sm:text-xs text-gray-600 divide-x divide-gray-200 py-0.5">
                 {/* Left: Praveen Direct Given */}
                 <div className="flex-1 pr-2 flex items-center justify-between min-w-0">
@@ -666,14 +671,26 @@ export const BusinessPartnerSummaryCard: React.FC<Props> = ({
               <>
                 Past Carryover ({priorNetPtoS > 0 ? `+₹${priorNetPtoS.toLocaleString('en-IN')}` : `-₹${Math.abs(priorNetPtoS).toLocaleString('en-IN')}`})
                 {' '}+ Period Net ({periodNetPtoS >= 0 ? `+₹${periodNetPtoS.toLocaleString('en-IN')}` : `-₹${Math.abs(periodNetPtoS).toLocaleString('en-IN')}`})
-                {' '}= <b className="font-black text-gray-900">{totalCumulativeNetPtoS >= 0 ? `Praveen owes Sarthak ₹${totalCumulativeNetPtoS.toLocaleString('en-IN')}` : `Sarthak owes Praveen ₹${Math.abs(totalCumulativeNetPtoS).toLocaleString('en-IN')}`}</b>
+                {' '}= <b className="font-black text-gray-900">
+                  {totalCumulativeNetPtoS > 0
+                    ? `Praveen owes Sarthak ₹${totalCumulativeNetPtoS.toLocaleString('en-IN')}`
+                    : totalCumulativeNetPtoS < 0
+                      ? `Sarthak owes Praveen ₹${Math.abs(totalCumulativeNetPtoS).toLocaleString('en-IN')}`
+                      : 'All Balanced (₹0)'}
+                </b>
               </>
             ) : (
               <>
                 Income Share ({incomeDuePtoS >= 0 ? `+₹${incomeDuePtoS.toLocaleString('en-IN')}` : `-₹${Math.abs(incomeDuePtoS).toLocaleString('en-IN')}`})
-                {' '}- Expense Offset ({expenseDeficitStoP >= 0 ? `₹${expenseDeficitStoP.toLocaleString('en-IN')}` : `-₹${Math.abs(expenseDeficitStoP).toLocaleString('en-IN')}`})
+                {' '}+ Expense Share ({expenseDeficitStoP > 0 ? `-₹${expenseDeficitStoP.toLocaleString('en-IN')}` : `+₹${Math.abs(expenseDeficitStoP).toLocaleString('en-IN')}`})
                 {' '}+ Pure Loans ({netDirectLoanPtoS >= 0 ? `+₹${netDirectLoanPtoS.toLocaleString('en-IN')}` : `-₹${Math.abs(netDirectLoanPtoS).toLocaleString('en-IN')}`})
-                {' '}= <b className="font-black text-gray-900">{periodNetPtoS >= 0 ? `Praveen owes Sarthak ₹${periodNetPtoS.toLocaleString('en-IN')}` : `Sarthak owes Praveen ₹${Math.abs(periodNetPtoS).toLocaleString('en-IN')}`}</b>
+                {' '}= <b className="font-black text-gray-900">
+                  {periodNetPtoS > 0
+                    ? `Praveen owes Sarthak ₹${periodNetPtoS.toLocaleString('en-IN')}`
+                    : periodNetPtoS < 0
+                      ? `Sarthak owes Praveen ₹${Math.abs(periodNetPtoS).toLocaleString('en-IN')}`
+                      : 'All Balanced (₹0)'}
+                </b>
               </>
             )}
           </span>

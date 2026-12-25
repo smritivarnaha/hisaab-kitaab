@@ -1,6 +1,6 @@
 import XLSX from 'xlsx-js-style';
 import { Transaction } from '../types/finance';
-import { formatGlobalDate } from './dateUtils';
+import { formatGlobalDate, getLocalISODate, parseSafeAmount } from './dateUtils';
 
 export function exportToExcel(
   transactions: Transaction[],
@@ -13,7 +13,7 @@ export function exportToExcel(
 
   if (exportType === 'monthly' && selectedMonthYear) {
     txList = txList.filter(t => {
-      const dStr = t.date || (t.timestamp ? new Date(t.timestamp).toISOString().split('T')[0] : '');
+      const dStr = t.date ? t.date.split('T')[0] : t.timestamp ? getLocalISODate(new Date(t.timestamp)) : '';
       return dStr.startsWith(selectedMonthYear);
     });
   }
@@ -63,24 +63,26 @@ export function exportToExcel(
   const passbookRows: any[][] = [];
 
   // Header Title Block
-  passbookRows.push(['HISAAB-KITAAB | FUNDS LOG PASSBOOK REPORT', '', '', '', '', '', '', '', '']);
-  passbookRows.push([`User: ${userName}  |  Generated: ${reportDateStr}  |  Developed by Rankved`, '', '', '', '', '', '', '', '']);
+  passbookRows.push(['HISAAB-KITAAB | FUNDS LOG PASSBOOK REPORT', '', '', '', '', '', '', '', '', '']);
+  passbookRows.push([`User: ${userName}  |  Generated: ${reportDateStr}  |  Developed by Rankved`, '', '', '', '', '', '', '', '', '']);
   passbookRows.push([]); // Blank spacing
 
-  // Table Headers
-  const passbookHeaders = ['S.No', 'Date', 'Title', 'Category', 'Entry Type', 'Payment Method', 'Amount (₹)', 'Person / Party', 'Notes'];
+  // Table Headers (includes Entered By for Business 50-50 & multi-user visibility!)
+  const passbookHeaders = ['S.No', 'Date', 'Title', 'Category', 'Entry Type', 'Payment Method', 'Amount (₹)', 'Entered By', 'Person / Party', 'Notes'];
   passbookRows.push(passbookHeaders);
 
   let totalIncomeSum = 0;
   let totalSpentSum = 0;
   let totalLentSum = 0;
+  let totalBorrowedSum = 0;
 
   // Data Rows
   txList.forEach((t, idx) => {
-    const amt = Number(t.amount || 0);
+    const amt = parseSafeAmount(t.amount);
     if (t.type === 'income') totalIncomeSum += amt;
     else if (t.type === 'expense') totalSpentSum += amt;
     else if (t.type === 'lent') totalLentSum += amt;
+    else if (t.type === 'borrowed') totalBorrowedSum += amt;
 
     const typeLabel = t.type === 'income' ? 'Income' : t.type === 'lent' ? 'Lent' : t.type === 'borrowed' ? 'Borrowed' : 'Spent';
 
@@ -92,20 +94,21 @@ export function exportToExcel(
       typeLabel,
       t.paymentMethod || 'UPI',
       amt,
+      t.enteredBy || '',
       t.person || '',
       t.notes || ''
     ]);
   });
 
   // Total Summary Row
-  passbookRows.push(['TOTALS', '', '', '', '', '', totalSpentSum, '', `Net: ₹${totalIncomeSum - totalSpentSum - totalLentSum}`]);
+  passbookRows.push(['TOTALS', '', '', '', '', '', totalSpentSum, '', '', `Income: ₹${totalIncomeSum} | Net: ₹${totalIncomeSum + totalBorrowedSum - totalSpentSum - totalLentSum}`]);
 
   const passbookSheet = XLSX.utils.aoa_to_sheet(passbookRows);
 
   // Apply Merges for Title Block
   passbookSheet['!merges'] = [
-    { s: { r: 0, c: 0 }, e: { r: 0, c: 8 } },
-    { s: { r: 1, c: 0 }, e: { r: 1, c: 8 } }
+    { s: { r: 0, c: 0 }, e: { r: 0, c: 9 } },
+    { s: { r: 1, c: 0 }, e: { r: 1, c: 9 } }
   ];
 
   // Set Column Widths
@@ -113,10 +116,11 @@ export function exportToExcel(
     { wch: 8 },  // S.No
     { wch: 15 }, // Date
     { wch: 28 }, // Title
-    { wch: 18 }, // Category
+    { wch: 20 }, // Category
     { wch: 14 }, // Type
     { wch: 16 }, // Method
     { wch: 16 }, // Amount
+    { wch: 15 }, // Entered By
     { wch: 18 }, // Person
     { wch: 32 }  // Notes
   ];
@@ -418,7 +422,7 @@ export function exportToExcel(
   // Trigger Download
   const filename = exportType === 'monthly' && selectedMonthYear 
     ? `Funds_Log_Report_${selectedMonthYear}.xlsx` 
-    : `Funds_Log_Full_Report_${new Date().toISOString().split('T')[0]}.xlsx`;
+    : `Funds_Log_Full_Report_${getLocalISODate()}.xlsx`;
 
   XLSX.writeFile(workbook, filename);
 }
